@@ -59,6 +59,7 @@ export function eventPathContainsSelector(event: Event, selector: string): boole
 const SECRET_REQUEST_SELECTOR = '[data-v2-item-type="secret_request"]';
 const SURFACE_LAUNCHER_KEYS_ATTRIBUTE = "data-surface-launcher-keys";
 const PENDING_USER_INPUT_OPTIONS_ATTRIBUTE = "data-pending-user-input-options";
+export const SELECTION_ACTION_KEYS_ATTRIBUTE = "data-selection-action-keys";
 
 // The right-panel launcher registers its own window capture listener when it
 // mounts. When the panel opens after page load that listener runs after ours,
@@ -70,6 +71,18 @@ function isSurfaceLauncherKey(event: KeyboardEvent): boolean {
     ?.toLowerCase();
   const key = surfaceShortcutKey(event);
   return key !== null && (launcherKeys?.includes(key) ?? false);
+}
+
+// The selection toolbar takes its letters on document capture, after this window listener.
+export function isSelectionActionKey(event: KeyboardEvent): boolean {
+  if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return false;
+  if (eventPathContainsSelector(event, TYPE_TO_FOCUS_EDITABLE_SELECTOR)) return false;
+  const ownerDocument = event.target instanceof Node ? event.target.ownerDocument : null;
+  const keys = (ownerDocument ?? document)
+    .querySelector(`[${SELECTION_ACTION_KEYS_ATTRIBUTE}]`)
+    ?.getAttribute(SELECTION_ACTION_KEYS_ATTRIBUTE);
+  const key = surfaceShortcutKey(event);
+  return key !== null && key.length === 1 && (keys?.includes(key) ?? false);
 }
 
 // ComposerPendingUserInputPanel listens on document bubble for 1-9 option
@@ -113,6 +126,7 @@ export function shouldTypeToFocusComposer(event: KeyboardEvent): boolean {
   if (event.key.length !== 1) return false;
   if (!shouldRedirectInputToComposer(event)) return false;
   if (isSurfaceLauncherKey(event)) return false;
+  if (isSelectionActionKey(event)) return false;
   if (isPendingUserInputOptionKey(event)) return false;
   if (isKeyClaimedInPath(event)) return false;
 

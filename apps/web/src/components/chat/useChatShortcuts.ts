@@ -15,6 +15,7 @@ import type { BranchToolbarHandle } from "../BranchToolbar";
 import { isInsideComposerFloatingLayer } from "./composerEventScope";
 import {
   eventPathContainsSelector,
+  isSelectionActionKey,
   shouldTypeToFocusComposer,
   TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
   TYPE_TO_FOCUS_INTERACTIVE_SELECTOR,
@@ -77,6 +78,7 @@ function isBareKeyBlockedByUi(event: KeyboardEvent): boolean {
   if (event.metaKey || event.ctrlKey || event.altKey || event.key.length !== 1) return false;
   const ownerDocument = event.target instanceof Element ? event.target.ownerDocument : document;
   return (
+    isSelectionActionKey(event) ||
     eventPathContainsSelector(event, TYPE_TO_FOCUS_INTERACTIVE_SELECTOR) ||
     ownerDocument.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null
   );
