@@ -14,6 +14,7 @@ import { isRightPanelShortcutBlockedByContextMenu } from "../../shortcuts/rightP
 import type { BranchToolbarHandle } from "../BranchToolbar";
 import { isInsideComposerFloatingLayer } from "./composerEventScope";
 import {
+  canStopReadAloudOnEscape,
   eventPathContainsSelector,
   isReadAloudActionKey,
   isSelectionActionKey,
@@ -208,11 +209,12 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       command === "rightPanel.toggleFullscreen" ||
       command === "terminal.toggle";
     if (isBlockedByOpenLayer && document.querySelector(OPEN_LAYER) !== null) return;
-    // Escape dismisses any open layer, the narrow right panel sheet included, before it stops.
+    // Escape dismisses any open layer (including the narrow right panel sheet) or read aloud before it stops.
     if (
       command === "thread.stop" &&
       event.key === "Escape" &&
-      document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null
+      (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null ||
+        canStopReadAloudOnEscape(event))
     )
       return;
     const run =
@@ -272,7 +274,8 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       !(
         event.key === "Escape" &&
         (input.threadFindActive ||
-          pane.ownerDocument.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+          pane.ownerDocument.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null ||
+          canStopReadAloudOnEscape(event))
       );
     if (command && (SIDE_CHAT_OWN_COMMANDS.has(command) || stopsOwnThread))
       run = input.commands[command];

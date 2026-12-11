@@ -2,9 +2,12 @@ import { READ_ALOUD_SPEEDS } from "@t3tools/contracts";
 import { use, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
 import { ArrowDownIcon, ArrowUpIcon, PauseIcon, PlayIcon, SquareIcon } from "lucide-react";
+import { isCommandPaletteOpen } from "~/commandPaletteBus";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { useOwnerWindow } from "~/lib/ownerWindow";
+import { isBrowserSurfaceFocused } from "~/lib/previewFocus";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
+import { getTerminalFocusOwner } from "~/lib/terminalFocus";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { readAloudController } from "../../speech/readAloud";
 import {
@@ -23,6 +26,7 @@ import {
   READ_ALOUD_ACTION_KEYS_ATTRIBUTE,
   TYPE_TO_FOCUS_EDITABLE_SELECTOR,
   TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
+  canStopReadAloudOnEscape,
   eventPathContainsSelector,
 } from "./composerFocusRedirect";
 import { VoiceWaveform } from "./VoiceInputPill";
@@ -103,6 +107,15 @@ export function ReadAloudBar() {
       stepSpeed(1);
     }
   });
+  const onEscapeKey = useEffectEvent((event: KeyboardEvent) => {
+    if (!canStopReadAloudOnEscape(event) || isCommandPaletteOpen()) return;
+    if (view === window && (getTerminalFocusOwner() !== null || isBrowserSurfaceFocused())) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    readAloudController.stop();
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follows the playing audio's loudness, which only the player reports.
   useEffect(() => (shown ? readAloudController.subscribeLevel(setLevel) : undefined), [shown]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Holds a document listener that pauses reading when a page video or audio starts.
@@ -129,11 +142,15 @@ export function ReadAloudBar() {
       active.blur();
     }
   }, [backgroundThread, reading, state.id, view]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listens for single-key playback shortcuts on the document while read aloud is active.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listens for single-key playback shortcuts on capture and Escape stop on bubble while read aloud is active.
   useEffect(() => {
     if (!shown || backgroundThread) return;
     view.document.addEventListener("keydown", onShortcutKey, true);
-    return () => view.document.removeEventListener("keydown", onShortcutKey, true);
+    view.addEventListener("keydown", onEscapeKey);
+    return () => {
+      view.document.removeEventListener("keydown", onShortcutKey, true);
+      view.removeEventListener("keydown", onEscapeKey);
+    };
   }, [backgroundThread, shown, view]);
   if (!shown) return null;
   const paused = state.status === "paused";
@@ -214,7 +231,12 @@ export function ReadAloudBar() {
                 </SelectPopup>
               </Select>
             </div>
-            <BarButton label={gt`Stop reading`} onClick={() => readAloudController.stop()}>
+            <BarButton
+              label={gt`Stop reading`}
+              shortcut={backgroundThread ? undefined : "Esc"}
+              ariaKeyShortcuts={backgroundThread ? undefined : "Escape"}
+              onClick={() => readAloudController.stop()}
+            >
               <SquareIcon className="fill-current" />
             </BarButton>
           </ComposerBanner.Actions>
@@ -227,6 +249,7 @@ export function ReadAloudBar() {
 function BarButton(props: {
   readonly label: string;
   readonly shortcut?: string | undefined;
+  readonly ariaKeyShortcuts?: string | undefined;
   readonly onClick: () => void;
   readonly children: React.ReactNode;
 }) {
@@ -239,7 +262,7 @@ function BarButton(props: {
             size="icon-xs"
             variant="ghost"
             aria-label={props.label}
-            aria-keyshortcuts={props.shortcut}
+            aria-keyshortcuts={props.ariaKeyShortcuts ?? props.shortcut}
             onClick={props.onClick}
           >
             {props.children}
