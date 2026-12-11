@@ -54,19 +54,36 @@ function joined(chunks: ReadonlyArray<Uint8Array>) {
   return bytes;
 }
 
+// Raw PCM is mono signed 16-bit little-endian.
+const PCM_BYTES_PER_SAMPLE = 2;
+
+type Progress = {
+  readonly count: number;
+  readonly pcm: number;
+  readonly words: number;
+  readonly levels: number;
+  readonly done: boolean;
+  /** Every word is timed; can trail `done` while the last audio is aligned. */
+  readonly timed: boolean;
+};
+
 type Job = {
   readonly chunks: Uint8Array[];
+  /**
+   * The same speech as raw mono s16le PCM for players that skip MP3 decoding, laid on the MP3's
+   * clock: sample `pcmOrigin + n` of the whole synthesis plays at `n / pcmRate` into the stream,
+   * silence included where the MP3 has its encoder delay between pieces.
+   */
+  readonly pcm: Uint8Array[];
+  pcmSamples: number;
+  pcmRate?: number;
+  pcmOrigin?: number;
+  /** Where on the whole synthesis' clock the released audio starts, as `lead.cut`. */
+  pcmCut: number;
   readonly words: SpeechSynthesisWord[];
   readonly levels: SpeechSynthesisLevel[];
   readonly duration: ReturnType<typeof mp3Duration>;
-  readonly progress: SubscriptionRef.SubscriptionRef<{
-    readonly count: number;
-    readonly words: number;
-    readonly levels: number;
-    readonly done: boolean;
-    /** Every word is timed; can trail `done` while the last audio is aligned. */
-    readonly timed: boolean;
-  }>;
+  readonly progress: SubscriptionRef.SubscriptionRef<Progress>;
   fiber?: Fiber.Fiber<void>;
   alignment?: Fiber.Fiber<void>;
   failed: boolean;
@@ -91,6 +108,22 @@ export class SpeechSynthesisStreams extends Context.Service<
       token: string,
       at?: number,
     ) => Effect.Effect<Stream.Stream<Uint8Array> | undefined>;
+    /**
+     * The audio as raw mono s16le PCM, from its start or the sample playing at `at` seconds, then
+     * live; waits for the first audio, and is `undefined` when the provider makes no PCM.
+     * `startSeconds` is where its first sample plays on the timings' clock.
+     */
+    readonly readPcm: (
+      token: string,
+      at?: number,
+    ) => Effect.Effect<
+      | {
+          readonly stream: Stream.Stream<Uint8Array>;
+          readonly rate: number;
+          readonly startSeconds: number;
+        }
+      | undefined
+    >;
     /**
      * Words after the first `after`, once there are any or synthesis ends; with `levelsAfter`,
      * levels after that many too, and new levels answer as well.
@@ -133,11 +166,15 @@ const make = Effect.gen(function* () {
     const first = yield* Deferred.make<void, SpeechSynthesisError | ServerSettingsError>();
     const job: Job = {
       chunks: [],
+      pcm: [],
+      pcmSamples: 0,
+      pcmCut: 0,
       words: [],
       levels: [],
       duration: mp3Duration(),
       progress: yield* SubscriptionRef.make({
         count: 0,
+        pcm: 0,
         words: 0,
         levels: 0,
         done: false,
@@ -183,6 +220,40 @@ const make = Effect.gen(function* () {
         ),
         Effect.andThen(Deferred.succeed(first, undefined)),
       );
+    // Each part goes where its MP3 plays it: after the encoder delay, past any earlier padding.
+    const placePcm = (part: SpeechAligner.AlignmentAudio) => {
+      const rate = (job.pcmRate ??= part.rate);
+      if (part.rate !== rate) return false;
+      // The released audio's first sample, past the stream's leading encoder delay.
+      const origin = (job.pcmOrigin ??= Math.max(
+        MP3_ENCODER_DELAY_SAMPLES,
+        Math.round(job.pcmCut * rate),
+      ));
+      const at = Math.round(part.startSeconds * rate) + MP3_ENCODER_DELAY_SAMPLES;
+      const written = origin + job.pcmSamples;
+      const skip = Math.max(0, written - at);
+      if (skip >= part.pcm.length) return false;
+      const gap = Math.max(0, at - written);
+      const samples = part.pcm.length - skip;
+      const bytes = new Uint8Array((gap + samples) * PCM_BYTES_PER_SAMPLE);
+      const view = new DataView(bytes.buffer);
+      for (let index = 0; index < samples; index++)
+        view.setInt16((gap + index) * PCM_BYTES_PER_SAMPLE, part.pcm[skip + index]!, true);
+      job.pcm.push(bytes);
+      job.pcmSamples += gap + samples;
+      return true;
+    };
+    const publishPcm = (parts: ReadonlyArray<SpeechAligner.AlignmentAudio>) =>
+      Effect.suspend(() => {
+        let placed = false;
+        for (const part of parts) placed = placePcm(part) || placed;
+        return placed
+          ? SubscriptionRef.update(job.progress, (progress) => ({
+              ...progress,
+              pcm: job.pcm.length,
+            }))
+          : Effect.void;
+      });
     // Speech that starts at a word is made from its sentence's start for context. Its audio is
     // held until that word is timed, then released from the frame it starts in, with the
     // earlier words dropped and later ones shifted to the released audio's clock.
@@ -194,6 +265,7 @@ const make = Effect.gen(function* () {
             held: [] as Uint8Array[],
             words: [] as SpeechSynthesisWord[],
             levels: [] as SpeechSynthesisLevel[],
+            pcm: [] as SpeechAligner.AlignmentAudio[],
             cut: -1,
             // The whole synthesis, lead-in included, which its PCM and timings are measured on.
             total: mp3Duration(),
@@ -223,13 +295,18 @@ const make = Effect.gen(function* () {
           (force ? { offset: 0, seconds: 0 } : undefined);
         if (!frame) return Effect.void;
         lead.cut = frame.seconds;
+        job.pcmCut = frame.seconds;
         const words = shifted(lead.words, frame.seconds);
         const levels = shiftedLevels(lead.levels, frame.seconds);
+        const pcm = lead.pcm;
         lead.held = [];
         lead.words = [];
         lead.levels = [];
+        lead.pcm = [];
         const audio = bytes.subarray(frame.offset);
-        return (audio.length ? publishChunk(audio) : Effect.void).pipe(
+        // PCM first, so a PCM reader that sees MP3 knows the provider has made its PCM.
+        return publishPcm(pcm).pipe(
+          Effect.andThen(audio.length ? publishChunk(audio) : Effect.void),
           Effect.andThen(publishWords(words)),
           Effect.andThen(publishLevels(levels)),
         );
@@ -250,6 +327,11 @@ const make = Effect.gen(function* () {
       if (!lead) return publishLevels(levels);
       if (lead.cut >= 0) return publishLevels(shiftedLevels(levels, lead.cut));
       lead.levels.push(...levels);
+      return Effect.void;
+    };
+    const addPcm = (part: SpeechAligner.AlignmentAudio) => {
+      if (!lead || lead.cut >= 0) return publishPcm([part]);
+      lead.pcm.push(part);
       return Effect.void;
     };
     const addChunk = (chunk: Uint8Array) => {
@@ -286,7 +368,11 @@ const make = Effect.gen(function* () {
     );
     job.fiber = yield* source.pipe(
       Stream.runForEach((part) => {
-        if ("pcm" in part) return addLevels(part).pipe(Effect.andThen(Queue.offer(pcm, part)));
+        if ("pcm" in part)
+          return addPcm(part).pipe(
+            Effect.andThen(addLevels(part)),
+            Effect.andThen(Queue.offer(pcm, part)),
+          );
         if (!(part instanceof Uint8Array)) return addWords(part.words);
         return addChunk(part);
       }),
@@ -341,6 +427,50 @@ const make = Effect.gen(function* () {
     return token;
   });
 
+  // Streams `chunks` after the first `served`, live until synthesis ends, holding the job open.
+  const follow = (
+    token: string,
+    job: Job,
+    chunks: ReadonlyArray<Uint8Array>,
+    count: (progress: Progress) => number,
+    served: number,
+    head: Stream.Stream<Uint8Array>,
+  ) => {
+    const tracked = Effect.acquireRelease(
+      Effect.sync(() => {
+        job.readers++;
+        job.everRead = true;
+        job.idle++;
+      }),
+      () =>
+        Effect.suspend(() =>
+          --job.readers === 0
+            ? expireWhenIdle(token, job).pipe(Effect.forkIn(scope), Effect.asVoid)
+            : Effect.void,
+        ),
+    );
+    return Stream.unwrap(
+      tracked.pipe(
+        Effect.as(
+          SubscriptionRef.changes(job.progress).pipe(
+            Stream.takeUntil((progress) => progress.done),
+            Stream.mapAccum(
+              () => served,
+              (sent, progress) => [count(progress), chunks.slice(sent, count(progress))],
+            ),
+            // A cut-off stream must fail the player rather than end as if complete.
+            Stream.concat(
+              Stream.suspend(() =>
+                job.failed ? Stream.die(new Error("Speech synthesis failed.")) : Stream.empty,
+              ),
+            ),
+            (live) => Stream.concat(head, live),
+          ),
+        ),
+      ),
+    );
+  };
+
   const read = (token: string, at?: number) =>
     Effect.sync(() => {
       const job = jobs.get(token);
@@ -354,40 +484,35 @@ const make = Effect.gen(function* () {
         if (!frame) return undefined;
         head = Stream.make(bytes.subarray(frame.offset));
       }
-      const tracked = Effect.acquireRelease(
-        Effect.sync(() => {
-          job.readers++;
-          job.everRead = true;
-          job.idle++;
-        }),
-        () =>
-          Effect.suspend(() =>
-            --job.readers === 0
-              ? expireWhenIdle(token, job).pipe(Effect.forkIn(scope), Effect.asVoid)
-              : Effect.void,
-          ),
-      );
-      return Stream.unwrap(
-        tracked.pipe(
-          Effect.as(
-            SubscriptionRef.changes(job.progress).pipe(
-              Stream.takeUntil((progress) => progress.done),
-              Stream.mapAccum(
-                () => served,
-                (sent, progress) => [progress.count, job.chunks.slice(sent, progress.count)],
-              ),
-              // A cut-off stream must fail the player rather than end as if complete.
-              Stream.concat(
-                Stream.suspend(() =>
-                  job.failed ? Stream.die(new Error("Speech synthesis failed.")) : Stream.empty,
-                ),
-              ),
-              (live) => Stream.concat(head, live),
-            ),
-          ),
-        ),
-      );
+      return follow(token, job, job.chunks, (progress) => progress.count, served, head);
     });
+
+  const readPcm = Effect.fnUntraced(function* (token: string, at?: number) {
+    const job = jobs.get(token);
+    if (!job) return undefined;
+    // Providers emit a chunk's PCM before its MP3, so MP3 without PCM means there is none.
+    yield* SubscriptionRef.changes(job.progress).pipe(
+      Stream.filter((progress) => progress.pcm > 0 || progress.count > 0 || progress.done),
+      Stream.runHead,
+    );
+    const rate = job.pcmRate;
+    const origin = job.pcmOrigin;
+    if (rate === undefined || origin === undefined || job.pcm.length === 0) return undefined;
+    const start = origin / rate - job.pcmCut;
+    const served = at === undefined ? 0 : job.pcm.length;
+    let head: Stream.Stream<Uint8Array> = Stream.empty;
+    let sample = 0;
+    if (at !== undefined) {
+      sample = Math.max(0, Math.round((at - start) * rate));
+      if (sample >= job.pcmSamples) return undefined;
+      head = Stream.make(joined(job.pcm).subarray(sample * PCM_BYTES_PER_SAMPLE));
+    }
+    return {
+      stream: follow(token, job, job.pcm, (progress) => progress.pcm, served, head),
+      rate,
+      startSeconds: round(start + sample / rate),
+    };
+  });
 
   const timings = Effect.fn("SpeechSynthesisStreams.timings")(function* (
     token: string,
@@ -415,7 +540,7 @@ const make = Effect.gen(function* () {
     };
   });
 
-  return SpeechSynthesisStreams.of({ start, read, timings });
+  return SpeechSynthesisStreams.of({ start, read, readPcm, timings });
 });
 
 export const layer = Layer.effect(SpeechSynthesisStreams, make);
@@ -436,6 +561,24 @@ export const speechSynthesisAudioRouteLayer = Layer.unwrap(
           Option.filter((seconds) => Number.isFinite(seconds) && seconds >= 0),
           Option.getOrUndefined,
         );
+        // `format=pcm` serves raw s16le for players that skip MP3 decoding and its pre-roll.
+        const format = Option.flatMapNullishOr(url, (value) => value.searchParams.get("format"));
+        if (Option.isSome(format) && format.value !== "pcm" && format.value !== "mp3")
+          return HttpServerResponse.empty({ status: 415 });
+        if (Option.isSome(format) && format.value === "pcm") {
+          const pcm = Option.isSome(token) ? yield* streams.readPcm(token.value, at) : undefined;
+          // Also when the provider makes only MP3, so the player falls back to it.
+          if (!pcm) return HttpServerResponse.empty({ status: 404 });
+          return HttpServerResponse.stream(pcm.stream, {
+            contentType: `audio/pcm;rate=${pcm.rate};channels=1`,
+            headers: {
+              "cache-control": "no-store, no-transform",
+              "x-audio-sample-rate": String(pcm.rate),
+              "x-audio-channels": "1",
+              "x-audio-start-seconds": String(pcm.startSeconds),
+            },
+          });
+        }
         const audio = Option.isSome(token) ? yield* streams.read(token.value, at) : undefined;
         if (!audio) return HttpServerResponse.empty({ status: 404 });
         return HttpServerResponse.stream(audio, {

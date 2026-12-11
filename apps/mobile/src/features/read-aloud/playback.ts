@@ -20,6 +20,8 @@ import { mobilePreferencesAtom } from "../../state/preferences";
 import { environmentSession } from "../../state/session";
 import { createAudioPlaybackSession, disposeAudioPlayer } from "../../lib/audioSession";
 import { runSpeech } from "../voice-input/voiceDestination";
+import { pcmAudioPlayer } from "../../native/pcmAudioPlayer";
+import { createPcmStreamPlayer, type ReadAloudPlayer } from "./pcmStreamPlayer";
 
 function pauseInBackground(settings: ReadAloudSettings) {
   const shouldPause = !settings.backgroundPlayback && AppState.currentState !== "active";
@@ -157,7 +159,16 @@ export const readAloudController = createReadAloudController(
       });
     }
     const speech = await environmentReadAloud.start(text, settings, signal, from);
-    const player = createAudioPlayer(speech.url, { updateInterval: 500 });
+    const mp3Player = () => createAudioPlayer(speech.url, { updateInterval: 500 });
+    // Gemini speech streams as raw PCM on iOS, which starts sooner than AVPlayer's MP3.
+    const player: ReadAloudPlayer =
+      pcmAudioPlayer && Platform.OS === "ios" && settings.provider === "google"
+        ? createPcmStreamPlayer(pcmAudioPlayer, {
+            url: speech.url,
+            urlAt: speech.urlAt,
+            fallback: mp3Player,
+          })
+        : mp3Player();
     if (speech.rate(settings.speed) !== 1) player.setPlaybackRate(speech.rate(settings.speed));
     // Where in the speech the player's audio starts: Android opens it again to seek.
     let opensAt = 0;
@@ -199,6 +210,8 @@ export const readAloudController = createReadAloudController(
         timed?.refresh();
         if (status.didJustFinish) resolve();
         else if (status.error) reject(new Error("Could not play the generated speech."));
+        else if (status.pausedNatively && readAloudController.getSnapshot().status === "playing")
+          readAloudController.pause();
         else if (
           status.playing &&
           session.requested &&
