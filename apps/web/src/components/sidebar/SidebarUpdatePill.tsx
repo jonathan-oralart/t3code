@@ -85,30 +85,35 @@ function resolveSidebarUpdatePresentation({
   showsEverything,
   run,
   isDownloading,
+  isInstalling,
   showCheckIcon,
 }: {
   readonly action: ReturnType<typeof resolveDesktopUpdateButtonAction>;
   readonly showsEverything: boolean;
   readonly run: UpdateEverythingRun | null;
   readonly isDownloading: boolean;
+  readonly isInstalling: boolean;
   readonly showCheckIcon: boolean;
 }) {
-  const showUpdateDetails = action !== "none" || showsEverything || run !== null || isDownloading;
+  const showUpdateDetails =
+    action !== "none" || showsEverything || run !== null || isDownloading || isInstalling;
   const iconStatus: DesktopUpdateStatusIconState = showCheckIcon
     ? "checking"
     : isDownloading
       ? "downloading"
-      : run !== null
-        ? run.localVersion !== null && action === "install"
-          ? "downloaded"
-          : "everything"
-        : showsEverything
-          ? "everything"
-          : action === "install"
+      : isInstalling
+        ? "installing"
+        : run !== null
+          ? run.localVersion !== null && action === "install"
             ? "downloaded"
-            : action === "download"
-              ? "available"
-              : "idle";
+            : "everything"
+          : showsEverything
+            ? "everything"
+            : action === "install"
+              ? "downloaded"
+              : action === "download"
+                ? "available"
+                : "idle";
 
   return {
     iconStatus,
@@ -171,24 +176,63 @@ export async function downloadLocalUpdate(
   }
 }
 
+type UpdateProgressToastId = ReturnType<typeof toastManager.add>;
+
+function formatDownloadingUpdateTitle(percent: number | null): string {
+  return typeof percent === "number" && Number.isFinite(percent)
+    ? m(msg`Downloading update (${{ percent: Math.floor(percent) }}%)…`)
+    : m(msg("Downloading update…"));
+}
+
 export async function downloadAndInstallLocalUpdate(
   bridge: DesktopBridge,
   reportError: ReportLocalUpdateError = toastUpdateError,
 ): Promise<boolean> {
+  const toastId = toastManager.add({
+    type: "loading",
+    title: formatDownloadingUpdateTitle(null),
+    description: m(msg("T3 Code will restart automatically when ready.")),
+  });
+  let lastPercent: number | null = null;
+  const unsubscribe = bridge.onUpdateState((nextState) => {
+    if (nextState.status !== "downloading") return;
+    const percent =
+      typeof nextState.downloadPercent === "number" && Number.isFinite(nextState.downloadPercent)
+        ? Math.floor(nextState.downloadPercent)
+        : null;
+    if (percent === lastPercent) return;
+    lastPercent = percent;
+    toastManager.update(toastId, {
+      type: "loading",
+      title: formatDownloadingUpdateTitle(percent),
+      description: m(msg("T3 Code will restart automatically when ready.")),
+    });
+  });
+
   try {
     const result = await bridge.downloadUpdate();
+    unsubscribe();
     const actionError = shouldToastDesktopUpdateActionResult(result)
       ? getDesktopUpdateActionError(result)
       : null;
     if (actionError) {
+      toastManager.close(toastId);
       reportError(m(msg("Could not download update")), actionError);
       return false;
     }
-    if (!result.completed) return false;
+    if (!result.completed) {
+      toastManager.close(toastId);
+      return false;
+    }
     const readyState = await waitForDesktopUpdateDownloaded(bridge, result.state);
-    if (readyState.status !== "downloaded") return false;
-    return await installLocalUpdate(bridge, reportError);
+    if (readyState.status !== "downloaded") {
+      toastManager.close(toastId);
+      return false;
+    }
+    return await installLocalUpdate(bridge, reportError, undefined, toastId);
   } catch (error) {
+    unsubscribe();
+    toastManager.close(toastId);
     reportError(
       m(msg("Could not start update download")),
       thrownErrorMessage(error, m) ?? m(msg("An unexpected error occurred.")),
@@ -201,10 +245,21 @@ export async function installLocalUpdate(
   bridge: DesktopBridge,
   reportError: ReportLocalUpdateError = toastUpdateError,
   expectedVersion?: string,
+  progressToastId?: UpdateProgressToastId,
 ): Promise<boolean> {
+  const installToast = {
+    type: "loading" as const,
+    title: m(msg("Installing update…")),
+    description: m(msg("Restarting T3 Code…")),
+  };
+  const toastId =
+    progressToastId !== undefined
+      ? (toastManager.update(progressToastId, installToast), progressToastId)
+      : toastManager.add(installToast);
   try {
     const result = await installDesktopUpdate(bridge, expectedVersion);
     if (!result.accepted) {
+      toastManager.close(toastId);
       showDesktopUpdateDownloadedToast(bridge, result.state);
       return false;
     }
@@ -212,9 +267,11 @@ export async function installLocalUpdate(
       ? getDesktopUpdateActionError(result)
       : null;
     if (!actionError) return true;
+    toastManager.close(toastId);
     reportError(m(msg("Could not install update")), actionError);
     return false;
   } catch (error) {
+    toastManager.close(toastId);
     reportError(
       m(msg("Could not install update")),
       thrownErrorMessage(error, m) ?? m(msg("An unexpected error occurred.")),
@@ -281,26 +338,31 @@ function SidebarUpdateControl() {
     isChecking: state?.status === "checking" || isCheckingProviders,
     prefersReducedMotion,
   });
+  const isInstalling =
+    isActionPending && !isDownloading && (action === "download" || action === "install");
   const { iconStatus, showUpdateDetails, showUpdateIconState } = resolveSidebarUpdatePresentation({
     action,
     showsEverything: runsEverything,
     run,
     isDownloading,
+    isInstalling,
     showCheckIcon,
   });
   const idleTooltip =
     !showUpdateDetails && !showCheckIcon
       ? getDesktopUpdateIdleTooltip(state, updatesDenial, messages)
       : null;
-  const tooltip = runsEverything
-    ? everything.summary
-    : showUpdateDetails
-      ? state
-        ? getDesktopUpdateButtonTooltip(state, messages)
-        : gt`Update available`
-      : showCheckIcon
-        ? gt`Checking for updates…`
-        : (idleTooltip?.title ?? gt`Check for updates`);
+  const tooltip = isInstalling
+    ? gt`Restarting to install update…`
+    : runsEverything
+      ? everything.summary
+      : showUpdateDetails
+        ? state
+          ? getDesktopUpdateButtonTooltip(state, messages)
+          : gt`Update available`
+        : showCheckIcon
+          ? gt`Checking for updates…`
+          : (idleTooltip?.title ?? gt`Check for updates`);
   const disabled = showCheckIcon
     ? true
     : runsEverything
