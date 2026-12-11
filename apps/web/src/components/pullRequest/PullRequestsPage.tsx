@@ -99,11 +99,19 @@ import { isCommandPaletteOpen } from "~/commandPaletteBus";
 import { isElectron } from "~/env";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "~/keybindings";
 import { registerCommands } from "~/shortcuts/dispatcher";
+import {
+  clearRightPanelFullscreenSession,
+  toggleRightPanelFullscreenState,
+} from "~/shortcuts/rightPanelFullscreen";
 import { isRightPanelShortcutBlockedByContextMenu } from "~/shortcuts/rightPanelShortcuts";
 import { isTerminalFocused } from "~/lib/terminalFocus";
 import { PanelLayoutControls, RightPanelMaximizeControl } from "../chat/PanelLayoutControls";
 import { Button } from "../ui/button";
-import { SidebarInset, useMobileSidebarSheetMounted } from "../ui/sidebar";
+import {
+  SidebarInset,
+  useMobileSidebarSheetMounted,
+  useOptionalSidebarController,
+} from "../ui/sidebar";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useActiveCopyReferenceReader } from "~/hooks/useActiveCopyReferenceTarget";
@@ -1155,10 +1163,12 @@ export function PullRequestsPage() {
   );
   const rightPanelAvailable = selectedPullRequestSurface !== null;
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
+  const sidebar = useOptionalSidebarController();
   const [maximized, setMaximized] = useState(false);
   const rightPanelMaximized = rightPanelState.isOpen && maximized;
   if (!rightPanelState.isOpen && maximized) setMaximized(false);
   const toggleRightPanelMaximized = () => {
+    clearRightPanelFullscreenSession("pull-requests");
     if (rightPanelState.isOpen) {
       setMaximized((value) => !value);
       return;
@@ -1167,6 +1177,20 @@ export function PullRequestsPage() {
     if (!rightPanelAvailable) return;
     toggleRightPanel();
     setMaximized(true);
+  };
+  const toggleRightPanelFullscreen = () => {
+    toggleRightPanelFullscreenState({
+      key: "pull-requests",
+      isOpen: rightPanelState.isOpen,
+      isMaximized: rightPanelMaximized,
+      canOpen: rightPanelAvailable,
+      sidebar,
+      openAndMaximize: () => {
+        toggleRightPanel();
+        setMaximized(true);
+      },
+      setMaximized,
+    });
   };
   const onGuideShown = () => setMaximized(true);
   // updateSearch leaves selectedUrl out, so a reload does not reveal the link again.
@@ -1587,6 +1611,12 @@ export function PullRequestsPage() {
     event.stopPropagation();
     if (!event.repeat) toggleRightPanelMaximized();
   });
+  const toggleRightPanelFullscreenFromShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (!rightPanelState.isOpen && !rightPanelAvailable) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) toggleRightPanelFullscreen();
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- document keydown listener for the right panel and copy-reference shortcuts
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1601,6 +1631,7 @@ export function PullRequestsPage() {
       if (command === "rightPanel.close") closeActiveSurfaceFromShortcut(event);
       if (command === "rightPanel.toggle") toggleRightPanelFromShortcut(event);
       if (command === "rightPanel.toggleMaximized") toggleRightPanelMaximizedFromShortcut(event);
+      if (command === "rightPanel.toggleFullscreen") toggleRightPanelFullscreenFromShortcut(event);
       if (command === "thread.copyReference") copyPullRequestFromShortcut(event);
     };
     document.addEventListener("keydown", onKeyDown);

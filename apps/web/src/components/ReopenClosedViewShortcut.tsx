@@ -73,6 +73,7 @@ const PREVIEW_FORWARDED_COMMANDS = [
   "sidebar.toggle",
   "rightPanel.toggle",
   "rightPanel.toggleMaximized",
+  "rightPanel.toggleFullscreen",
   "rightPanel.new",
   "rightPanel.close",
   "thread.copyReference",

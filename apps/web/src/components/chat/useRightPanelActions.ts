@@ -38,6 +38,11 @@ import { setActivePreviewTab } from "../../previewStateStore";
 import { isBrowserSettingsReadError } from "../../browser/openFileInPreview";
 import { addBrowserSurface } from "../preview/addBrowserSurface";
 import { focusActivePanelTerminal, focusTerminal } from "../../lib/terminalFocus";
+import { useOptionalSidebarController } from "../ui/sidebar";
+import {
+  clearRightPanelFullscreenSession,
+  toggleRightPanelFullscreenState,
+} from "../../shortcuts/rightPanelFullscreen";
 import { subscribePreviewAction } from "../preview/previewActionBus";
 import {
   dockFloatingPreviewInPanel,
@@ -298,8 +303,10 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     store.toggleThreadPanel(activeThreadRef, threadPanelPresentation);
   };
   const toggleThreadPanelStable = useStableCallback(toggleThreadPanel);
+  const sidebar = useOptionalSidebarController();
   const toggleRightPanelMaximized = () => {
     if (!activeThreadRef) return;
+    clearRightPanelFullscreenSession(scopedThreadKey(activeThreadRef));
     if (!rightPanelOpen) {
       // A closed panel opens straight into maximized.
       requestWorkspaceFocus({ area: "panel" });
@@ -312,6 +319,28 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().setMaximized(activeThreadRef, !rightPanelMaximized);
   };
   const toggleRightPanelMaximizedStable = useStableCallback(toggleRightPanelMaximized);
+  const toggleRightPanelFullscreen = () => {
+    if (!activeThreadRef) return;
+    const threadKey = scopedThreadKey(activeThreadRef);
+    toggleRightPanelFullscreenState({
+      key: threadKey,
+      isOpen: rightPanelOpen,
+      isMaximized: rightPanelMaximized,
+      canOpen: true,
+      sidebar,
+      openAndMaximize: () => {
+        requestWorkspaceFocus({ area: "panel" });
+        useRightPanelStore.getState().requestMaximize(activeThreadRef);
+        toggleRightPanel();
+      },
+      setMaximized: (maximized) => {
+        if (!canMaximizeRightPanel) return;
+        if (maximized) requestWorkspaceFocus({ area: "panel" });
+        useRightPanelStore.getState().setMaximized(activeThreadRef, maximized);
+      },
+    });
+  };
+  const toggleRightPanelFullscreenStable = useStableCallback(toggleRightPanelFullscreen);
   const moveRightPanelSurfaces = (surfaceIds: readonly string[], targetId: string) => {
     if (activeThreadRef)
       useRightPanelStore.getState().moveSurfaces(activeThreadRef, surfaceIds, targetId);
@@ -363,6 +392,9 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     "rightPanel.toggleMaximized": ({ event }) => {
       if (!event.repeat) toggleRightPanelMaximized();
     },
+    "rightPanel.toggleFullscreen": ({ event }) => {
+      if (!event.repeat) toggleRightPanelFullscreen();
+    },
     "threadPanel.toggle": () => toggleThreadPanel(),
     "diff.toggle": () => onToggleDiff(),
   } satisfies ChatShortcutCommands;
@@ -387,6 +419,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     onToggleDiffStable,
     openChangesFromThreadPanelStable,
     openFileSurfaceStable,
+    toggleRightPanelFullscreenStable,
     toggleRightPanelMaximizedStable,
     toggleRightPanelStable,
     toggleThreadPanelStable,
