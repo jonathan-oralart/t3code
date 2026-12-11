@@ -3,7 +3,6 @@ import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
-import * as Updates from "expo-updates";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { useRef, useState } from "react";
 import { Pressable, View } from "react-native";
@@ -94,9 +93,6 @@ function AppSettingsSection() {
     }
   }
 
-  const otaAgeLabel =
-    !Updates.isEmbeddedLaunch && Updates.createdAt ? formatOtaAge(Updates.createdAt) : null;
-
   const statusLabel =
     updateState === "checking"
       ? gt`Checking…`
@@ -108,7 +104,7 @@ function AppSettingsSection() {
             ? gt`Restarting…`
             : updateState === "current"
               ? gt`Up to date`
-              : otaAgeLabel;
+              : null;
 
   const versionRow = (
     <View className="flex-row items-center gap-4 p-4">
@@ -155,17 +151,6 @@ function AppSettingsSection() {
       )}
     </SettingsSection>
   );
-}
-
-function formatOtaAge(createdAt: Date): string {
-  const diffSeconds = Math.max(0, Math.floor((Date.now() - createdAt.getTime()) / 1000));
-  if (diffSeconds < 60) return "OTA · just now";
-  const diffMinutes = Math.floor(diffSeconds / 60);
-  if (diffMinutes < 60) return `OTA · ${diffMinutes}m ago`;
-  const diffHours = Math.floor(diffMinutes / 60);
-  if (diffHours < 24) return `OTA · ${diffHours}h ago`;
-  const diffDays = Math.floor(diffHours / 24);
-  return `OTA · ${diffDays}d ago`;
 }
 
 function capitalize(value: string): string {
