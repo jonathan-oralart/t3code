@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Wispr Flow desktop auth reads session.json and speaks gRPC over node:http2.
+// oxlint-disable effecttsgo/node-builtin-import -- Wispr Flow desktop auth reads session.json and speaks gRPC over node:http2.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp2 from "node:http2";

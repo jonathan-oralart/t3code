@@ -58,7 +58,7 @@ const PREWARMED_LIMIT = 50;
 
 /** Notes `key` as asked now, forgetting the oldest past `PREWARMED_LIMIT`; false if asked recently. */
 function rememberRecently(seen: Map<string, number>, key: string) {
-  // @effect-diagnostics-next-line globalDate:off - Runs outside an Effect runtime.
+  // oxlint-disable-next-line effecttsgo/global-date -- Runs outside an Effect runtime.
   const now = Date.now();
   const askedAt = seen.get(key);
   if (askedAt !== undefined && now - askedAt < PREWARM_RECHECK_MS) return false;
@@ -226,7 +226,7 @@ export function createTimedWords(input: {
     }
     const next = words[index + 1];
     if (clock.playing && next)
-      // @effect-diagnostics-next-line globalTimers:off - Players call this outside an Effect runtime.
+      // oxlint-disable-next-line effecttsgo/global-timers -- Players call this outside an Effect runtime.
       timer = setTimeout(
         refresh,
         Math.max(
@@ -272,7 +272,7 @@ export function createTimedWords(input: {
      */
     followLevels: (listener: (level: number) => void) => {
       let level = 0;
-      // @effect-diagnostics-next-line globalTimers:off - Players call this outside an Effect runtime.
+      // oxlint-disable-next-line effecttsgo/global-timers -- Players call this outside an Effect runtime.
       const timer = setInterval(() => {
         const clock = input.clock();
         const next = smoothReadAloudLevel(
@@ -331,13 +331,13 @@ export function createEnvironmentReadAloud(options: {
   };
   const cachedCatalog = (cacheKey: string) => {
     const cached = catalogCache.get(cacheKey);
-    // @effect-diagnostics-next-line globalDate:off - Runs outside an Effect runtime.
+    // oxlint-disable-next-line effecttsgo/global-date -- Runs outside an Effect runtime.
     return cached && Date.now() < cached.expiresAt ? cached.catalog : undefined;
   };
   const keepCatalog = (cacheKey: string, catalog: SpeechSynthesisCatalog) => {
     if (catalog.error) return;
     catalogCache.set(cacheKey, {
-      // @effect-diagnostics-next-line globalDate:off - Runs outside an Effect runtime.
+      // oxlint-disable-next-line effecttsgo/global-date -- Runs outside an Effect runtime.
       expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
       catalog,
     });
@@ -682,6 +682,7 @@ export function createReadAloudController(
       for (const chunk of chunks) {
         publish({ id, status: paused ? "paused" : "loading" });
         const from = Math.max(0, Math.min(offset, chunk.start + chunk.text.length) - chunk.start);
+        spokenAt = chunk.start + from;
         // A speed picked during the reading applies to the chunks after it too.
         const next = await prepare(
           chunk.text,
@@ -697,7 +698,6 @@ export function createReadAloudController(
         chunkStart = chunk.start;
         chunkFrom = chunk.start + from;
         chunkEnd = chunk.start + chunk.text.length;
-        spokenAt = chunkFrom;
         if (next.words)
           unfollow = next.words((word) => {
             if (word) spokenAt = chunk.start + word.start;
@@ -843,7 +843,7 @@ export function createReadAloudController(
       clearReadyExpiry(key);
       readyExpiries.set(
         key,
-        // @effect-diagnostics-next-line globalTimers:off - Runs outside an Effect runtime.
+        // oxlint-disable-next-line effecttsgo/global-timers -- Runs outside an Effect runtime.
         setTimeout(() => {
           readyExpiries.delete(key);
           prewarmedReplies.delete(key);
@@ -988,7 +988,7 @@ export function startReadAloudBackgroundPrewarm(input: {
         const next = new Map<ThreadId, OrchestrationV2ThreadShell>();
         const settings = input.settings();
         const enabled = settings.provider === "google" && settings.environmentId !== null;
-        // @effect-diagnostics-next-line globalDate:off - Runs outside an Effect runtime.
+        // oxlint-disable-next-line effecttsgo/global-date -- Runs outside an Effect runtime.
         const now = Date.now();
         for (const thread of state.snapshot.value.threads) {
           next.set(thread.id, thread);

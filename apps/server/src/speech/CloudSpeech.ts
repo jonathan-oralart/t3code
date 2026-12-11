@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - reads Google ADC credentials from disk for Vertex auth.
+// oxlint-disable effecttsgo/node-builtin-import -- reads Google ADC credentials from disk for Vertex auth.
 import * as NodeFS from "node:fs";
 import {
   SpeechSynthesisError,
