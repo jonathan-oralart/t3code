@@ -419,8 +419,15 @@ const ASSISTANT_ROW_HORIZONTAL_PADDING = 3.5;
 // Virtualization remounts old rows; only newly created content should replay an entrance.
 const FRESH_ENTRY_WINDOW_MS = 3_000;
 function isFreshTimestamp(input: string): boolean {
+  return isRecentTimestamp(input, FRESH_ENTRY_WINDOW_MS);
+}
+
+/** How long after a reply finishes it is still prewarmed for read aloud when shown. */
+const READ_ALOUD_PREWARM_WINDOW_MS = 10 * 60_000;
+
+function isRecentTimestamp(input: string, windowMs: number): boolean {
   const timestamp = Date.parse(input);
-  return Number.isFinite(timestamp) && Date.now() - timestamp < FRESH_ENTRY_WINDOW_MS;
+  return Number.isFinite(timestamp) && Date.now() - timestamp < windowMs;
 }
 
 function nowTimestampMs(): number {
@@ -2120,6 +2127,8 @@ function renderFeedEntry(
     readonly workRowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
     readonly workGroupScrollPositions: Map<string, ThreadWorkGroupScrollPosition>;
     readonly terminalAssistantMessageIds: ReadonlySet<string>;
+    /** The feed's last assistant message, whose read-aloud speech is prewarmed once it settles. */
+    readonly latestAssistantMessageId: string | null;
     readonly unsettledTurnId: RunId | null;
     readonly compactionLabelsByEntryId: ReadonlyMap<string, { title: string; compacting: string }>;
     readonly failedRunIds: ReadonlySet<RunId>;
@@ -2891,6 +2900,10 @@ function renderFeedEntry(
             <ReadAloudButton
               id={readAloudId}
               text={renderedText}
+              prewarm={
+                message.id === props.latestAssistantMessageId &&
+                isRecentTimestamp(message.updatedAt, READ_ALOUD_PREWARM_WINDOW_MS)
+              }
               buttonSize={props.replyActionSize.button}
               iconSize={props.replyActionSize.icon}
             />
@@ -4465,6 +4478,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
     return new Set(terminalIdsByTurn.values());
   })();
+  const latestAssistantMessageId = (() => {
+    for (let index = props.feed.length - 1; index >= 0; index--) {
+      const entry = props.feed[index]!;
+      if (entry.type === "message" && entry.message.role === "assistant") return entry.message.id;
+    }
+    return null;
+  })();
   // An interrupted run unfolds; a run that is no longer latest folds back.
   const [previousLatestRun, setPreviousLatestRun] = useState(props.latestRun);
   if (previousLatestRun !== props.latestRun) {
@@ -4895,6 +4915,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             workRowSizing,
             workGroupScrollPositions,
             terminalAssistantMessageIds,
+            latestAssistantMessageId,
             unsettledTurnId,
             compactionLabelsByEntryId,
             failedRunIds,

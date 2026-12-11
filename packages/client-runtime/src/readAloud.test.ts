@@ -597,3 +597,41 @@ it("toggles a reply's reading: read, cancel while speech is made, stop, and resu
   await controller.toggle("1", "reply", settings);
   expect(controller.getSnapshot().status).toBe("idle");
 });
+
+it("prewarms the exact text a Gemini reading sends first, once per reply and setting", async () => {
+  const sent: string[] = [];
+  const prewarmed = vi.fn(async (_text: string, _settings: unknown) => true);
+  const controller = createReadAloudController(
+    async (text) => {
+      sent.push(text);
+      return { play: async () => {}, pause: () => {}, stop: () => {}, finished: Promise.resolve() };
+    },
+    undefined,
+    // Formulas are read as words, so the prewarmed text must include them too.
+    () => (tex: string) => (tex === "x^2" ? "x squared" : undefined),
+    prewarmed,
+  );
+  const settings = {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    provider: "google" as const,
+    environmentId: EnvironmentId.make("environment-1"),
+  };
+  const markdown =
+    "## Result\n\nThe answer is $x^2$, *really*.\n\n```ts\nconst x = 1;\n```\n\nDone.";
+  await controller.prewarm(markdown, settings);
+  await controller.prewarm(markdown, settings);
+  await controller.start("1", markdown, settings);
+  expect(prewarmed).toHaveBeenCalledTimes(1);
+  expect(prewarmed).toHaveBeenCalledWith(sent[0], settings);
+  expect(sent[0]).toContain("x squared");
+  // Other providers keep no speech to prewarm.
+  await controller.prewarm(markdown, { ...settings, provider: "xai" });
+  await controller.prewarm("Another reply.", { ...settings, environmentId: null });
+  expect(prewarmed).toHaveBeenCalledTimes(1);
+  // A prewarm the environment could not take is sent again next time.
+  prewarmed.mockResolvedValueOnce(false);
+  await controller.prewarm("Another reply.", settings);
+  await controller.prewarm("Another reply.", settings);
+  await controller.prewarm("Another reply.", settings);
+  expect(prewarmed).toHaveBeenCalledTimes(3);
+});

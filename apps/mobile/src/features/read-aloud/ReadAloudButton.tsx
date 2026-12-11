@@ -29,11 +29,14 @@ export function ReadAloudButton({
   text,
   buttonSize,
   iconSize,
+  prewarm = false,
 }: {
   id: string;
   text: string;
   buttonSize: number;
   iconSize: number;
+  /** Prepares this reply's first sentence of speech ahead of a press, for the latest reply. */
+  prewarm?: boolean;
 }) {
   const settings = useReadAloudSettings();
   const state = useSyncExternalStore(
@@ -42,6 +45,10 @@ export function ReadAloudButton({
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loading the environment's local model while replies are on screen hides its startup from the first click.
   useEffect(() => warmReadAloud(settings), [settings]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Has the environment start the latest reply's first sentence of speech, so pressing Play starts at once.
+  useEffect(() => {
+    if (prewarm) void readAloudController.prewarm(text, settings);
+  }, [prewarm, text, settings]);
   const gt = useGT();
   if (settings.provider === "off") return null;
   const action = readAloudButtonAction(state, id);

@@ -753,6 +753,27 @@ const ConversationTimeline = memo(function ConversationTimeline({
   });
   const rows = useStableRows(rawRows, listIdentityKey);
   const readAloudSettings = useClientSettings((settings) => settings.readAloud);
+  // The reply just finished, which is the one most likely played next; older threads are skipped.
+  const lastRow = rows.findLast(isMessageRow);
+  const lastReply =
+    !isWorking &&
+    lastRow?.kind === "message" &&
+    lastRow.message.role === "assistant" &&
+    !lastRow.message.streaming &&
+    lastRow.message.text.trim()
+      ? lastRow.message
+      : null;
+  const prewarmText = lastReply?.text ?? null;
+  const prewarmUpdatedAt = lastReply?.updatedAt ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Has the environment start the finished reply's first sentence of speech, so pressing Play starts at once.
+  useEffect(() => {
+    if (
+      prewarmText !== null &&
+      prewarmUpdatedAt !== null &&
+      Date.now() - Date.parse(prewarmUpdatedAt) < READ_ALOUD_PREWARM_WINDOW_MS
+    )
+      void readAloudController.prewarm(prewarmText, readAloudSettings);
+  }, [prewarmText, prewarmUpdatedAt, readAloudSettings]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends the read-aloud player a way back to a reply that virtualization unmounted.
   useEffect(
     () =>
@@ -1881,6 +1902,9 @@ function TimelineHistoryDivider({
     </button>
   );
 }
+
+/** How long after a reply finishes it is still prewarmed for read aloud when shown. */
+const READ_ALOUD_PREWARM_WINDOW_MS = 10 * 60_000;
 
 function isMessageRow(row: MessagesTimelineRow) {
   return row.kind === "message" && row.message.role !== "system";

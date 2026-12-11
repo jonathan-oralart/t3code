@@ -924,6 +924,15 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(
+    // Starts the reply's first piece in the background so playing it soon starts at once.
+    HttpApiEndpoint.post("prewarmSynthesis", "/api/voice/synthesis/:provider/prewarm", {
+      headers: OptionalBearerHeaders,
+      params: Schema.Struct({ provider: SpeechSynthesisProvider }),
+      payload: SpeechSynthesisRequest,
+      error: EnvironmentScopedOperationErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
     // A token that expired or never existed reads as finished with no words.
     HttpApiEndpoint.post("synthesisTimings", "/api/voice/synthesis/timings", {
       headers: OptionalBearerHeaders,

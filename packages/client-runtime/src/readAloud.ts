@@ -15,6 +15,7 @@ import {
   getSpeechSynthesisModels,
   getSpeechSynthesisTimings,
   prepareSpeechSynthesis,
+  prewarmSpeechSynthesis,
   startSpeechSynthesis,
 } from "./voice-input/index.ts";
 import {
@@ -35,6 +36,32 @@ import { prepareReadAloudEmoji } from "./readAloudEmoji.ts";
 import { mFallback, msg, type M } from "gt-i18n";
 
 const WARM_INTERVAL_MS = 4 * 60_000;
+/** Replies remembered as prewarmed, so one is never prewarmed twice in a session. */
+const PREWARMED_LIMIT = 50;
+
+/** Adds `key` to a set that forgets its oldest keys past `PREWARMED_LIMIT`; false if present. */
+function rememberOnce(seen: Set<string>, key: string) {
+  if (seen.has(key)) return false;
+  seen.add(key);
+  if (seen.size > PREWARMED_LIMIT) seen.delete(seen.values().next().value!);
+  return true;
+}
+
+/**
+ * The text of each request a reading of `speech` from offset `leadIn` makes. Prewarming uses it
+ * too, so the first piece it warms is exactly the one Play asks for.
+ */
+function readAloudChunks(
+  speech: ReadAloudSpeech,
+  leadIn: number,
+  provider: ReadAloudSettings["provider"],
+) {
+  // Platform speech engines cap utterance length; environments stream a whole reply.
+  return splitReadAloudSpans(
+    speech.text.slice(leadIn),
+    provider === "system" ? undefined : SPEECH_SYNTHESIS_MAX_TEXT,
+  ).map((chunk) => ({ ...chunk, start: leadIn + chunk.start }));
+}
 
 /**
  * Asks an environment to load its local model before playback, at most once per interval for each
@@ -279,12 +306,69 @@ export function createEnvironmentReadAloud(options: {
       throw new Error("Connect to the read-aloud environment selected in Settings → Voice.");
     return prepared;
   };
+  const cachedCatalog = (cacheKey: string) => {
+    const cached = catalogCache.get(cacheKey);
+    // @effect-diagnostics-next-line globalDate:off - Runs outside an Effect runtime.
+    return cached && Date.now() < cached.expiresAt ? cached.catalog : undefined;
+  };
+  const keepCatalog = (cacheKey: string, catalog: SpeechSynthesisCatalog) => {
+    if (catalog.error) return;
+    catalogCache.set(cacheKey, {
+      // @effect-diagnostics-next-line globalDate:off - Runs outside an Effect runtime.
+      expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+      catalog,
+    });
+  };
+  const prewarmed = new Set<string>();
   return {
     warm: createReadAloudWarmup(async (environmentId, model) => {
       const prepared = options.connection(environmentId);
       if (!prepared) throw new Error("The read-aloud environment is not connected.");
       await options.run(prepareSpeechSynthesis(prepared, model));
     }),
+    /**
+     * Has Gemini start speaking `text`, the text `start` would send, so playing it soon after
+     * starts at once. Each text and voice is asked once; failures are ignored, as Play retries.
+     * Resolves with whether the environment has it, so a caller can try again later if not.
+     */
+    prewarm: async (text: string, settings: ReadAloudSettings): Promise<boolean> => {
+      const { provider, environmentId } = settings;
+      if (provider !== "google" || !environmentId || !text.trim()) return false;
+      const prepared = options.connection(environmentId);
+      if (!prepared) return false;
+      const key = JSON.stringify([
+        environmentId,
+        settings.model,
+        settings.voice,
+        settings.speed,
+        settings.language,
+        text,
+      ]);
+      if (!rememberOnce(prewarmed, key)) return true;
+      try {
+        const cacheKey = `${environmentId}:${provider}`;
+        let catalog = cachedCatalog(cacheKey);
+        if (!catalog) {
+          catalog = await options.run(getSpeechSynthesisModels(prepared, provider));
+          keepCatalog(cacheKey, catalog);
+        }
+        if (catalog.error) throw new Error(catalog.error);
+        // The model `start` sends, so both name the same cached audio.
+        await options.run(
+          prewarmSpeechSynthesis(prepared, provider, {
+            text,
+            model: settings.model || catalog.defaultModel,
+            voice: settings.voice,
+            speed: settings.speed,
+            language: settings.language,
+          }),
+        );
+        return true;
+      } catch {
+        prewarmed.delete(key);
+        return false;
+      }
+    },
     /** Starts speech for `text` from offset `from`; the player plays `url` at `rate(speed)`. */
     start: async (
       text: string,
@@ -297,12 +381,8 @@ export function createEnvironmentReadAloud(options: {
       if (provider === "system") throw new Error("System voices are read on this device.");
       const prepared = connected(settings.environmentId);
       const cacheKey = `${settings.environmentId ?? ""}:${provider}`;
-      const cached = catalogCache.get(cacheKey);
-      let catalog: SpeechSynthesisCatalog;
-      // @effect-diagnostics-next-line globalDate:off - Runs outside an Effect runtime.
-      if (cached && Date.now() < cached.expiresAt) {
-        catalog = cached.catalog;
-      } else {
+      let catalog = cachedCatalog(cacheKey);
+      if (!catalog) {
         let pending = catalogs.get(signal);
         if (!pending) {
           pending = options.run(getSpeechSynthesisModels(prepared, provider), signal);
@@ -310,13 +390,7 @@ export function createEnvironmentReadAloud(options: {
         }
         catalog = await pending;
         signal.throwIfAborted();
-        if (!catalog.error) {
-          catalogCache.set(cacheKey, {
-            // @effect-diagnostics-next-line globalDate:off - Runs outside an Effect runtime.
-            expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
-            catalog,
-          });
-        }
+        keepCatalog(cacheKey, catalog);
       }
       signal.throwIfAborted();
       if (catalog.error) throw new Error(catalog.error);
@@ -394,7 +468,10 @@ export function createReadAloudController(
   /** Words for the reply's formulas when replies render them, so they are not read as TeX. */
   prepareMath: (markdown: string) => SpeakMath | undefined | Promise<SpeakMath | undefined> = () =>
     undefined,
+  /** Warms the first request a reading would make, given its text; false when it could not. */
+  prewarmText?: (text: string, settings: ReadAloudSettings) => Promise<boolean>,
 ) {
+  const prewarmedReplies = new Set<string>();
   let state: ReadAloudState = { id: null, status: "idle" };
   let active: AbortController | null = null;
   let playback: SpeechPlayback | null = null;
@@ -526,11 +603,7 @@ export function createReadAloudController(
       fromWord && settings.provider !== "system"
         ? readAloudSentenceStart(speech.text, offset)
         : offset;
-    // Platform speech engines cap utterance length; environments stream a whole reply.
-    const chunks = splitReadAloudSpans(
-      speech.text.slice(leadIn),
-      settings.provider === "system" ? undefined : SPEECH_SYNTHESIS_MAX_TEXT,
-    ).map((chunk) => ({ ...chunk, start: leadIn + chunk.start }));
+    const chunks = readAloudChunks(speech, leadIn, settings.provider);
     if (!chunks.length) return;
     paused = startPaused;
     const owner = new AbortController();
@@ -656,6 +729,27 @@ export function createReadAloudController(
       }
     },
     start,
+    /**
+     * Warms the speech that reading `markdown` from the top would request first, for Gemini, whose
+     * environment keeps it briefly. The text is made as `start` makes it, words included, so the
+     * request matches the one Play sends. Each reply and setting is warmed once.
+     */
+    async prewarm(markdown: string, settings: ReadAloudSettings) {
+      if (!prewarmText || settings.provider !== "google" || !settings.environmentId) return;
+      const key = JSON.stringify([markdown, settings]);
+      if (!rememberOnce(prewarmedReplies, key)) return;
+      const pendingMath = prepareMath(markdown);
+      const pendingEmoji = prepareReadAloudEmoji(markdown);
+      const words: ReadAloudWords = {
+        math:
+          pendingMath instanceof Promise ? await pendingMath.catch(() => undefined) : pendingMath,
+        emoji: pendingEmoji && (await pendingEmoji.catch(() => undefined)),
+      };
+      const speech = readAloudSpeech(markdown, settings.skipCodeBlocks, words);
+      const first = readAloudChunks(speech, 0, settings.provider)[0];
+      // Not connected yet or failed: a later prewarm of this reply tries again.
+      if (!first || !(await prewarmText(first.text, settings))) prewarmedReplies.delete(key);
+    },
     /** What message `id`'s read-aloud button does; see `readAloudButtonAction`. */
     async toggle(id: string, markdown: string, settings: ReadAloudSettings) {
       const action = readAloudButtonAction(state, id);

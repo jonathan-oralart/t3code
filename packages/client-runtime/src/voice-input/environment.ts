@@ -436,6 +436,21 @@ export const startSpeechSynthesis = (
   );
 };
 
+/** Asks the environment to start the first piece of `payload` so playing it soon starts at once. */
+export const prewarmSpeechSynthesis = (
+  prepared: PreparedConnection,
+  provider: SpeechSynthesisProvider,
+  payload: SpeechSynthesisRequest,
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.prewarmSynthesis({ params: { provider } }),
+    run: ({ client, headers }) =>
+      client.prewarmSynthesis({ headers, params: { provider }, payload }),
+  });
+
 /**
  * Word timings of a started synthesis after the first `after`, and its loudness after the first
  * `levelsAfter` levels when given; the environment holds the request until there are some.

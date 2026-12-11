@@ -274,4 +274,5 @@ export const readAloudController = createReadAloudController(
   },
   m,
   prepareReadAloudMath,
+  environmentReadAloud.prewarm,
 );

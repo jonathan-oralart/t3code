@@ -211,6 +211,15 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         }),
       )
       .handle(
+        "prewarmSynthesis",
+        Effect.fn("environment.voice.prewarmSynthesis")(function* (args) {
+          yield* guard(args.endpoint.identifier);
+          // Only a speed-up: CloudSpeech never fails it, and local voices have nothing to warm.
+          if (args.params.provider !== "local")
+            yield* cloud.prewarm(args.params.provider, args.payload);
+        }),
+      )
+      .handle(
         "synthesisTimings",
         Effect.fn("environment.voice.synthesisTimings")(function* (args) {
           yield* guard(args.endpoint.identifier);

@@ -55,5 +55,6 @@ export {
   linkSpeechSynthesisModels,
   prepareSpeechSynthesis,
   removeSpeechSynthesisModel,
+  prewarmSpeechSynthesis,
   startSpeechSynthesis,
 } from "./environment.ts";
