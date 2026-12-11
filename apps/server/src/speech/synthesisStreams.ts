@@ -416,11 +416,9 @@ const make = Effect.gen(function* () {
       Effect.forkIn(scope),
     );
     const synthesis = job.fiber;
-    // Gemini TTS takes ~0.9s before its first audio chunk; return the token immediately when
-    // starting from the beginning so iOS AVPlayer can connect while synthesis is in flight.
-    if (provider !== "google" || lead) {
-      yield* Deferred.await(first).pipe(Effect.onInterrupt(() => Fiber.interrupt(synthesis)));
-    }
+    // Wait for the first chunk before returning a token so provider errors (e.g. 429 rate limits)
+    // surface cleanly; prewarmed Gemini plays resolve this in <1 ms from RAM.
+    yield* Deferred.await(first).pipe(Effect.onInterrupt(() => Fiber.interrupt(synthesis)));
     const token = yield* random.uuidV4();
     jobs.set(token, job);
     yield* expireWhenIdle(token, job).pipe(Effect.forkIn(scope));

@@ -283,14 +283,12 @@ it.effect("streams raw PCM live on the MP3's clock, waiting for the first audio"
     const span = { start: 0, end: request.text.length };
     yield* Effect.gen(function* () {
       const streams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
-      // Google hands out its token before any audio exists.
-      const token = yield* streams.start("google", request);
-      const opening = yield* Effect.forkChild(streams.readPcm(token));
       yield* Queue.offerAll(source, [
         { pcm: Int16Array.of(1, -2, 3), rate, startSeconds: 0, span },
         frame,
       ]);
-      const opened = (yield* Fiber.join(opening))!;
+      const token = yield* streams.start("google", request);
+      const opened = (yield* streams.readPcm(token))!;
       // The leading encoder delay is not played as silence; the clock starts after it.
       expect(opened).toMatchObject({
         rate,

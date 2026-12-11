@@ -1084,6 +1084,8 @@ export const layer = Layer.effect(
       }>;
       failure?: SpeechSynthesisError | ServerSettingsError;
     };
+    const GOOGLE_PREWARM_RATE_LIMIT_COOLDOWN_MS = 60_000;
+    let googlePrewarmBlockedUntil = 0;
     const googlePieces = new Map<string, CachedPiece>();
     // The request builder's own defaults, so an empty model or voice names the same audio.
     const googlePieceKey = (input: SpeechSynthesisRequest) =>
@@ -1151,10 +1153,26 @@ export const layer = Layer.effect(
             if (Exit.isFailure(exit)) {
               // Failures are never kept: the next reading asks again.
               if (googlePieces.get(key) === entry) googlePieces.delete(key);
-              entry.failure = Option.getOrElse(
+              const failure = Option.getOrElse(
                 Cause.findErrorOption(exit.cause),
                 () => new SpeechSynthesisError({ provider: "google", reason: "unavailable" }),
               );
+              entry.failure = failure;
+              if (isSynthesisError(failure) && failure.reason === "rate-limit") {
+                return Clock.currentTimeMillis.pipe(
+                  Effect.flatMap((failedAt) =>
+                    Effect.sync(() => {
+                      googlePrewarmBlockedUntil = failedAt + GOOGLE_PREWARM_RATE_LIMIT_COOLDOWN_MS;
+                    }),
+                  ),
+                  Effect.andThen(
+                    SubscriptionRef.update(entry.progress, (progress) => ({
+                      ...progress,
+                      done: true,
+                    })),
+                  ),
+                );
+              }
             }
             return SubscriptionRef.update(entry.progress, (progress) => ({
               ...progress,
@@ -1192,23 +1210,27 @@ export const layer = Layer.effect(
       },
       (effect) => effect.pipe(Effect.catch(() => Effect.succeed(false))),
     );
-    const prewarm = (provider: CloudSpeechSynthesisProvider, request: SpeechSynthesisRequest) =>
-      Effect.suspend(() => {
-        if (provider !== "google") return Effect.succeed(false);
-        const first = splitGoogleSpans(request.text)[0];
-        if (!first) return Effect.succeed(false);
-        return cachedGooglePiece({
-          text: first.text,
-          model: request.model,
-          voice: request.voice,
-          speed: request.speed,
-          language: request.language,
-        }).pipe(
-          Effect.flatMap(Stream.runDrain),
-          Effect.as(true),
-          Effect.catch(() => Effect.succeed(false)),
-        );
-      }).pipe(Effect.withSpan("CloudSpeech.prewarm"));
+    const prewarm = Effect.fn("CloudSpeech.prewarm")(function* (
+      provider: CloudSpeechSynthesisProvider,
+      request: SpeechSynthesisRequest,
+    ) {
+      if (provider !== "google") return false;
+      const first = splitGoogleSpans(request.text)[0];
+      if (!first) return false;
+      const now = yield* Clock.currentTimeMillis;
+      if (now < googlePrewarmBlockedUntil) return false;
+      return yield* cachedGooglePiece({
+        text: first.text,
+        model: request.model,
+        voice: request.voice,
+        speed: request.speed,
+        language: request.language,
+      }).pipe(
+        Effect.flatMap(Stream.runDrain),
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false)),
+      );
+    });
     // Pieces play back to back as one stream; each is requested once the last one ends. A piece's
     // words move to its place in the request text and to where its audio starts.
     const stream = (provider: CloudSpeechSynthesisProvider, request: SpeechSynthesisRequest) =>
