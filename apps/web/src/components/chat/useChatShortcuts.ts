@@ -14,8 +14,10 @@ import { isRightPanelShortcutBlockedByContextMenu } from "../../shortcuts/rightP
 import type { BranchToolbarHandle } from "../BranchToolbar";
 import { isInsideComposerFloatingLayer } from "./composerEventScope";
 import {
+  eventPathContainsSelector,
   shouldTypeToFocusComposer,
   TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
+  TYPE_TO_FOCUS_INTERACTIVE_SELECTOR,
 } from "./composerFocusRedirect";
 import { COMPOSER_SHORTCUT_COMMANDS, composerShortcutCommands } from "./composerShortcuts";
 
@@ -68,6 +70,16 @@ const onPopupOwnerEvent = (event: Event) => trackPopupOwner(event.target);
 /** A thread pop-out's pane is alone in its window, so a key on the bare page is its key too. */
 function isOwnBarePage(pane: HTMLElement | null, target: EventTarget | null): boolean {
   return pane !== null && pane.ownerDocument !== document && target === pane.ownerDocument.body;
+}
+
+// Unmodified single-character bindings (e.g. Space) must not steal clicks from focused controls or fire behind open popups.
+function isBareKeyBlockedByUi(event: KeyboardEvent): boolean {
+  if (event.metaKey || event.ctrlKey || event.altKey || event.key.length !== 1) return false;
+  const ownerDocument = event.target instanceof Element ? event.target.ownerDocument : document;
+  return (
+    eventPathContainsSelector(event, TYPE_TO_FOCUS_INTERACTIVE_SELECTOR) ||
+    ownerDocument.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null
+  );
 }
 
 /** Whether a key event belongs to a side chat: pressed in its pane or in a popup it opened. */
@@ -156,29 +168,32 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       return cachedShortcutContext;
     };
 
-    if (!inSideChatPane && shouldTypeToFocusComposer(event)) {
-      const shortcutContext = getShortcutContext();
-      if (
-        !shortcutContext.terminalFocus &&
-        !shortcutContext.modelPickerOpen &&
-        input.composerRef.current?.insertTextAtEnd(event.key) === true
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
+    const command = isBareKeyBlockedByUi(event)
+      ? null
+      : resolveChatShortcutCommand(event, keybindings, input.scriptKeybindings, {
+          matchCommand: (candidate) =>
+            inSideChatPane
+              ? SIDE_CHAT_PANE_COMMANDS.has(candidate)
+              : input.commands[candidate] !== undefined ||
+                COMPOSER_SHORTCUT_COMMANDS.has(candidate) ||
+                input.fallback(candidate) !== undefined,
+          readContext: getShortcutContext,
+        });
+    if (!command) {
+      if (!inSideChatPane && shouldTypeToFocusComposer(event)) {
+        const shortcutContext = getShortcutContext();
+        if (
+          !shortcutContext.terminalFocus &&
+          !shortcutContext.modelPickerOpen &&
+          input.composerRef.current?.insertTextAtEnd(event.key) === true
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
       }
+      return;
     }
-
-    const command = resolveChatShortcutCommand(event, keybindings, input.scriptKeybindings, {
-      matchCommand: (candidate) =>
-        inSideChatPane
-          ? SIDE_CHAT_PANE_COMMANDS.has(candidate)
-          : input.commands[candidate] !== undefined ||
-            COMPOSER_SHORTCUT_COMMANDS.has(candidate) ||
-            input.fallback(candidate) !== undefined,
-      readContext: getShortcutContext,
-    });
-    if (!command || (inSideChatPane && !SIDE_CHAT_PANE_COMMANDS.has(command))) return;
+    if (inSideChatPane && !SIDE_CHAT_PANE_COMMANDS.has(command)) return;
     if (isRightPanelShortcutBlockedByContextMenu(command)) return;
     const isBlockedByOpenLayer =
       command === "rightPanel.close" ||
@@ -228,7 +243,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     input.closeThreadFind();
   });
   const handleSideChatShortcut = useEffectEvent((event: KeyboardEvent, pane: HTMLElement) => {
-    if (event.defaultPrevented || isCommandPaletteOpen()) return;
+    if (event.defaultPrevented || isCommandPaletteOpen() || isBareKeyBlockedByUi(event)) return;
     if (
       !isOwnBarePage(pane, event.target) &&
       (sideChatOwnerFor(event.target) !== pane || !isSideChatCommandTarget(event.target))
