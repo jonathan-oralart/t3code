@@ -437,6 +437,14 @@ function CommandPaletteDialog(props: {
         if (restoreWorkspaceFocusFromPalette()) return false;
         const returnFocus = getCommandPaletteReturnFocus();
         if (returnFocus === false) return false;
+        const readAloudStatus = readAloudController.getSnapshot().status;
+        if (
+          readAloudStatus === "loading" ||
+          readAloudStatus === "playing" ||
+          readAloudStatus === "paused"
+        ) {
+          return false;
+        }
         const composer = composerHandleRef?.current;
         // Behind the Settings modal the composer is inert and cannot take focus.
         if (!composer || document.querySelector("[data-app-modal]")) return returnFocus;
