@@ -1,13 +1,25 @@
 import { expect, it, vi } from "vite-plus/test";
-import { DEFAULT_READ_ALOUD_SETTINGS, EnvironmentId } from "@t3tools/contracts";
+import {
+  DEFAULT_READ_ALOUD_SETTINGS,
+  EnvironmentId,
+  RunId,
+  ThreadId,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import {
   createReadAloudController,
   createReadAloudWarmup,
   createTimedWords,
   readAloudButtonAction,
+  startReadAloudBackgroundPrewarm,
   type SpeechPlayback,
   type SpokenWord,
 } from "./readAloud.ts";
+import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "./state/shell.ts";
+import { v2ShellSnapshot, v2ThreadShell } from "./state/orchestrationV2TestFixtures.ts";
 
 function deferred<A>() {
   let resolve: (value: A) => void = () => {};
@@ -598,7 +610,7 @@ it("toggles a reply's reading: read, cancel while speech is made, stop, and resu
   expect(controller.getSnapshot().status).toBe("idle");
 });
 
-it("prewarms the exact text a Gemini reading sends first, once per reply and setting", async () => {
+it("prewarms the exact text a Gemini reading sends first, once a while per reply and setting", async () => {
   const sent: string[] = [];
   const prewarmed = vi.fn(async (_text: string, _settings: unknown) => true);
   const controller = createReadAloudController(
@@ -634,4 +646,109 @@ it("prewarms the exact text a Gemini reading sends first, once per reply and set
   await controller.prewarm("Another reply.", settings);
   await controller.prewarm("Another reply.", settings);
   expect(prewarmed).toHaveBeenCalledTimes(3);
+});
+
+it("rechecks a prewarmed reply after a while and stops calling it ready once it may be gone", async () => {
+  vi.useFakeTimers();
+  try {
+    const prewarmed = vi.fn(async (_text: string, _settings: unknown) => true);
+    const controller = createReadAloudController(
+      async () => ({
+        play: async () => {},
+        pause: () => {},
+        stop: () => {},
+        finished: Promise.resolve(),
+      }),
+      undefined,
+      undefined,
+      prewarmed,
+    );
+    const settings = {
+      ...DEFAULT_READ_ALOUD_SETTINGS,
+      provider: "google" as const,
+      environmentId: EnvironmentId.make("environment-1"),
+    };
+    await controller.prewarm("Reply.", settings);
+    expect(controller.getPrewarmStatus("Reply.", settings)).toBe("ready");
+
+    vi.advanceTimersByTime(5 * 60_000);
+    const recheck = controller.prewarm("Reply.", settings);
+    // The recheck keeps the ready badge rather than flashing back to warming.
+    expect(controller.getPrewarmStatus("Reply.", settings)).toBe("ready");
+    await recheck;
+    expect(prewarmed).toHaveBeenCalledTimes(2);
+
+    vi.advanceTimersByTime(59 * 60_000);
+    expect(controller.getPrewarmStatus("Reply.", settings)).toBe("idle");
+    await controller.prewarm("Reply.", settings);
+    expect(prewarmed).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("prewarms a thread's reply when it finishes, not threads already finished when first seen", async () => {
+  const environmentId = EnvironmentId.make("env");
+  const shell = Atom.make<EnvironmentShellState>(EMPTY_SHELL_STATE);
+  const registry = AtomRegistry.make();
+  const latestReply = vi.fn(async (_: EnvironmentId, threadId: ThreadId) => `reply of ${threadId}`);
+  const prewarm = vi.fn(async () => {});
+  const settings = { ...DEFAULT_READ_ALOUD_SETTINGS, provider: "google" as const, environmentId };
+  const finished = (id: string, run: string, extra: Partial<OrchestrationV2ThreadShell> = {}) => ({
+    ...v2ThreadShell,
+    id: ThreadId.make(id),
+    latestRunId: RunId.make(run),
+    latestRunCompletedAt: DateTime.nowUnsafe(),
+    ...extra,
+  });
+  const publish = (threads: ReadonlyArray<OrchestrationV2ThreadShell>) =>
+    registry.set(shell, {
+      ...EMPTY_SHELL_STATE,
+      status: "live",
+      snapshot: Option.some({ ...v2ShellSnapshot, threads }),
+    });
+  const stop = startReadAloudBackgroundPrewarm({
+    registry,
+    environmentIdsAtom: Atom.make([environmentId]),
+    shellStateAtom: () => shell,
+    settings: () => settings,
+    latestReply,
+    prewarm,
+  });
+
+  publish([finished("a", "run-1")]);
+  publish([
+    finished("a", "run-2", { status: "running", activeRunId: RunId.make("run-2") }),
+    finished("sub", "run-1", {
+      lineage: {
+        rootThreadId: ThreadId.make("a"),
+        parentThreadId: ThreadId.make("a"),
+        relationshipToParent: "subagent",
+      },
+    }),
+  ]);
+  publish([
+    finished("a", "run-2"),
+    finished("b", "run-1"),
+    finished("side", "run-1", {
+      lineage: {
+        rootThreadId: ThreadId.make("a"),
+        parentThreadId: ThreadId.make("a"),
+        relationshipToParent: null,
+        sideChat: true,
+      },
+    }),
+  ]);
+  await Promise.all(latestReply.mock.results.map((result) => result.value));
+  await Promise.resolve();
+  expect(prewarm).toHaveBeenCalledTimes(3);
+  expect(prewarm).toHaveBeenCalledWith("reply of side", settings);
+  expect(prewarm).toHaveBeenCalledWith("reply of a", settings);
+  expect(prewarm).toHaveBeenCalledWith("reply of b", settings);
+
+  const [a, b, side] = registry.get(shell).snapshot.pipe(Option.getOrThrow).threads;
+  publish([{ ...a!, title: "Renamed" }, b!, side!]);
+  await Promise.resolve();
+  expect(latestReply).toHaveBeenCalledTimes(3);
+  stop();
 });

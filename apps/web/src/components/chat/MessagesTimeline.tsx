@@ -1,4 +1,5 @@
 import { readAloudController } from "../../speech/readAloud";
+import { READ_ALOUD_PREWARM_WINDOW_MS } from "@t3tools/client-runtime/read-aloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
 import { toastReadAloudError } from "./ReadAloudButton";
@@ -1902,9 +1903,6 @@ function TimelineHistoryDivider({
     </button>
   );
 }
-
-/** How long after a reply finishes it is still prewarmed for read aloud when shown. */
-const READ_ALOUD_PREWARM_WINDOW_MS = 10 * 60_000;
 
 function isMessageRow(row: MessagesTimelineRow) {
   return row.kind === "message" && row.message.role !== "system";

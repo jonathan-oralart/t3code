@@ -123,6 +123,7 @@ const connection = (environmentId: EnvironmentId) =>
 const environmentReadAloud = createEnvironmentReadAloud({ connection, run: runSpeech });
 
 export const warmReadAloud = environmentReadAloud.warm;
+export const readAloudLatestReply = environmentReadAloud.latestReply;
 
 /**
  * Words for the reply's formulas when replies render math, as screen readers say them. React Native

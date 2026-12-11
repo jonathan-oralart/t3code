@@ -51,6 +51,7 @@ export {
   downloadSpeechSynthesisModel,
   getSpeechSynthesisModels,
   getSpeechSynthesisTimings,
+  getThreadLatestReply,
   speakSpeechMath,
   linkSpeechSynthesisModels,
   prepareSpeechSynthesis,

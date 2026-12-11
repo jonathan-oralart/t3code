@@ -814,6 +814,11 @@ export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({
   compactItemBodies: Schema.optionalKey(Schema.String),
 });
 
+/** A thread's last reply, when it is a finished assistant message, for read aloud to prepare. */
+export const EnvironmentOrchestrationThreadLatestReply = Schema.Struct({
+  text: Schema.NullOr(Schema.String),
+});
+
 const EnvironmentOrchestrationThreadHistoryErrors = [
   EnvironmentRequestInvalidError,
   EnvironmentScopeRequiredError,
@@ -862,6 +867,14 @@ class EnvironmentOrchestrationHttpApi extends HttpApiGroup.make("orchestration")
       query: EnvironmentOrchestrationThreadHistoryQuery,
       success: OrchestrationV2ThreadHistoryPage,
       error: EnvironmentOrchestrationThreadHistoryErrors,
+    }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    HttpApiEndpoint.get("threadLatestReply", "/api/orchestration/threads/:threadId/latest-reply", {
+      headers: OptionalBearerHeaders,
+      params: EnvironmentOrchestrationThreadSnapshotParams,
+      success: EnvironmentOrchestrationThreadLatestReply,
+      error: EnvironmentOrchestrationThreadSnapshotErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 

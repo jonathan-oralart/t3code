@@ -1,19 +1,27 @@
 import {
+  isListedThreadLineage,
   SPEECH_SYNTHESIS_MAX_TEXT,
   speechSpeedAppliedByProvider,
   type EnvironmentId,
+  type OrchestrationV2ThreadShell,
+  type ThreadId,
   type ReadAloudSettings,
   type SpeechSynthesisCatalog,
   type SpeechSynthesisLevel,
   type SpeechSynthesisTimings,
   type SpeechSynthesisWord,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import type * as Effect from "effect/Effect";
 import type { HttpClient } from "effect/http";
+import * as Option from "effect/Option";
+import type { Atom, AtomRegistry } from "effect/reactivity";
 import type { PreparedConnection } from "./connection/model.ts";
+import type { EnvironmentShellState } from "./state/shell.ts";
 import {
   getSpeechSynthesisModels,
   getSpeechSynthesisTimings,
+  getThreadLatestReply,
   prepareSpeechSynthesis,
   prewarmSpeechSynthesis,
   startSpeechSynthesis,
@@ -36,14 +44,26 @@ import { prepareReadAloudEmoji } from "./readAloudEmoji.ts";
 import { mFallback, msg, type M } from "gt-i18n";
 
 const WARM_INTERVAL_MS = 4 * 60_000;
-/** Replies remembered as prewarmed, so one is never prewarmed twice in a session. */
+/** How long after a reply finishes it is still worth prewarming; the environment keeps it this long. */
+export const READ_ALOUD_PREWARM_WINDOW_MS = 60 * 60_000;
+/** A confirmed prewarm reads as ready this long, inside the environment's TTL, which it restarts. */
+const PREWARM_READY_MS = READ_ALOUD_PREWARM_WINDOW_MS - 60_000;
+/**
+ * A reply prewarmed this recently is not asked again. Later asks recheck it: the environment
+ * answers at once while it still holds the piece, and makes it again if it was evicted.
+ */
+const PREWARM_RECHECK_MS = 5 * 60_000;
 const PREWARMED_LIMIT = 50;
 
-/** Adds `key` to a set that forgets its oldest keys past `PREWARMED_LIMIT`; false if present. */
-function rememberOnce(seen: Set<string>, key: string) {
-  if (seen.has(key)) return false;
-  seen.add(key);
-  if (seen.size > PREWARMED_LIMIT) seen.delete(seen.values().next().value!);
+/** Notes `key` as asked now, forgetting the oldest past `PREWARMED_LIMIT`; false if asked recently. */
+function rememberRecently(seen: Map<string, number>, key: string) {
+  // @effect-diagnostics-next-line globalDate:off - Runs outside an Effect runtime.
+  const now = Date.now();
+  const askedAt = seen.get(key);
+  if (askedAt !== undefined && now - askedAt < PREWARM_RECHECK_MS) return false;
+  seen.delete(key);
+  seen.set(key, now);
+  if (seen.size > PREWARMED_LIMIT) seen.delete(seen.keys().next().value!);
   return true;
 }
 
@@ -321,7 +341,7 @@ export function createEnvironmentReadAloud(options: {
       catalog,
     });
   };
-  const prewarmed = new Set<string>();
+  const prewarmed = new Map<string, number>();
   return {
     warm: createReadAloudWarmup(async (environmentId, model) => {
       const prepared = options.connection(environmentId);
@@ -330,7 +350,8 @@ export function createEnvironmentReadAloud(options: {
     }),
     /**
      * Has Gemini start speaking `text`, the text `start` would send, so playing it soon after
-     * starts at once. Each text and voice is asked once; failures are ignored, as Play retries.
+     * starts at once. Each text and voice is asked at most every few minutes; failures are
+     * ignored, as Play retries.
      * Resolves with whether the environment has it, so a caller can try again later if not.
      */
     prewarm: async (text: string, settings: ReadAloudSettings): Promise<boolean> => {
@@ -346,7 +367,7 @@ export function createEnvironmentReadAloud(options: {
         settings.language,
         text,
       ]);
-      if (!rememberOnce(prewarmed, key)) return true;
+      if (!rememberRecently(prewarmed, key)) return true;
       try {
         const cacheKey = `${environmentId}:${provider}`;
         let catalog = cachedCatalog(cacheKey);
@@ -373,6 +394,16 @@ export function createEnvironmentReadAloud(options: {
       } catch {
         prewarmed.delete(key);
         return false;
+      }
+    },
+    /** The thread's last reply when it is a finished assistant message; null if unreachable. */
+    latestReply: async (environmentId: EnvironmentId, threadId: ThreadId) => {
+      const prepared = options.connection(environmentId);
+      if (!prepared) return null;
+      try {
+        return (await options.run(getThreadLatestReply(prepared, threadId))).text;
+      } catch {
+        return null;
       }
     },
     /** Starts speech for `text` from offset `from`; the player plays `url` at `rate(speed)`. */
@@ -482,8 +513,13 @@ export function createReadAloudController(
   /** Warms the first request a reading would make, given its text; false when it could not. */
   prewarmText?: (text: string, settings: ReadAloudSettings) => Promise<boolean>,
 ) {
-  const prewarmedReplies = new Set<string>();
+  const prewarmedReplies = new Map<string, number>();
   const prewarmStatuses = new Map<string, ReadAloudPrewarmStatus>();
+  const readyExpiries = new Map<string, ReturnType<typeof setTimeout>>();
+  const clearReadyExpiry = (key: string) => {
+    clearTimeout(readyExpiries.get(key));
+    readyExpiries.delete(key);
+  };
   const prewarmListeners = new Set<() => void>();
   const setPrewarmStatus = (key: string, next: ReadAloudPrewarmStatus) => {
     if (next === "idle") {
@@ -760,7 +796,8 @@ export function createReadAloudController(
     /**
      * Warms the speech that reading `markdown` from the top would request first, for Gemini, whose
      * environment keeps it briefly. The text is made as `start` makes it, words included, so the
-     * request matches the one Play sends. Each reply and setting is warmed once.
+     * request matches the one Play sends. A warmed reply reads as ready until the environment may
+     * have dropped it, and asking again after a few minutes rechecks it.
      */
     getPrewarmStatus(markdown: string, settings: ReadAloudSettings): ReadAloudPrewarmStatus {
       if (settings.provider !== "google" || !settings.environmentId) return "idle";
@@ -775,8 +812,8 @@ export function createReadAloudController(
     async prewarm(markdown: string, settings: ReadAloudSettings) {
       if (!prewarmText || settings.provider !== "google" || !settings.environmentId) return;
       const key = JSON.stringify([markdown, settings]);
-      if (!rememberOnce(prewarmedReplies, key)) return;
-      setPrewarmStatus(key, "warming");
+      if (!rememberRecently(prewarmedReplies, key)) return;
+      if (prewarmStatuses.get(key) !== "ready") setPrewarmStatus(key, "warming");
       const pendingMath = prepareMath(markdown);
       const pendingEmoji = prepareReadAloudEmoji(markdown);
       const words: ReadAloudWords = {
@@ -789,9 +826,20 @@ export function createReadAloudController(
       // Not connected yet or failed: a later prewarm of this reply tries again.
       if (!first || !(await prewarmText(first.text, settings))) {
         prewarmedReplies.delete(key);
+        clearReadyExpiry(key);
         setPrewarmStatus(key, "idle");
         return;
       }
+      clearReadyExpiry(key);
+      readyExpiries.set(
+        key,
+        // @effect-diagnostics-next-line globalTimers:off - Runs outside an Effect runtime.
+        setTimeout(() => {
+          readyExpiries.delete(key);
+          prewarmedReplies.delete(key);
+          setPrewarmStatus(key, "idle");
+        }, PREWARM_READY_MS),
+      );
       setPrewarmStatus(key, "ready");
     },
     /** What message `id`'s read-aloud button does; see `readAloudButtonAction`. */
@@ -860,4 +908,90 @@ export function createReadAloudController(
     },
   };
   return controller;
+}
+
+/** The run whose reply a listed, idle thread last finished, or null. */
+function finishedReplyKey(thread: OrchestrationV2ThreadShell): string | null {
+  if (
+    thread.archivedAt !== null ||
+    // Side chats are read like any thread; subagents and workflow steps are not.
+    !isListedThreadLineage({ ...thread.lineage, sideChat: false }) ||
+    (thread.status !== "idle" && thread.status !== "completed") ||
+    thread.activeRunId !== null ||
+    thread.latestRunId === null ||
+    thread.latestRunStopRequested === true ||
+    thread.latestRunBackgroundWake === true ||
+    !thread.latestRunCompletedAt
+  )
+    return null;
+  return `${thread.latestRunId}:${DateTime.toEpochMillis(thread.latestRunCompletedAt)}`;
+}
+
+/**
+ * Prewarms each thread's reply as it finishes in any connected environment, so Play starts at
+ * once even in a thread that was never opened. Threads already finished when first seen are left
+ * to the timeline, which prewarms the latest reply when shown.
+ */
+export function startReadAloudBackgroundPrewarm(input: {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly environmentIdsAtom: Atom.Atom<Iterable<EnvironmentId>>;
+  readonly shellStateAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellState>;
+  readonly settings: () => ReadAloudSettings;
+  readonly latestReply: (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) => Promise<string | null>;
+  readonly prewarm: (markdown: string, settings: ReadAloudSettings) => Promise<void>;
+}): () => void {
+  const watched = new Map<EnvironmentId, () => void>();
+  const prewarmReply = async (environmentId: EnvironmentId, threadId: ThreadId) => {
+    const text = await input.latestReply(environmentId, threadId);
+    const settings = input.settings();
+    if (text !== null) await input.prewarm(text, settings);
+  };
+  const watch = (environmentId: EnvironmentId) => {
+    let seen: Map<ThreadId, OrchestrationV2ThreadShell> | null = null;
+    return input.registry.subscribe(
+      input.shellStateAtom(environmentId),
+      (state) => {
+        if (state.status !== "live" || Option.isNone(state.snapshot)) return;
+        const prior = seen;
+        const next = new Map<ThreadId, OrchestrationV2ThreadShell>();
+        const settings = input.settings();
+        const enabled = settings.provider === "google" && settings.environmentId !== null;
+        // @effect-diagnostics-next-line globalDate:off - Runs outside an Effect runtime.
+        const now = Date.now();
+        for (const thread of state.snapshot.value.threads) {
+          next.set(thread.id, thread);
+          const before = prior?.get(thread.id);
+          if (prior === null || before === thread || !enabled) continue;
+          const key = finishedReplyKey(thread);
+          if (key === null || (before !== undefined && finishedReplyKey(before) === key)) continue;
+          const completedAt = DateTime.toEpochMillis(thread.latestRunCompletedAt!);
+          if (now - completedAt < READ_ALOUD_PREWARM_WINDOW_MS)
+            void prewarmReply(environmentId, thread.id).catch(() => {});
+        }
+        seen = next;
+      },
+      { immediate: true },
+    );
+  };
+  const sync = (ids: Iterable<EnvironmentId>) => {
+    const active = new Set(ids);
+    for (const [environmentId, unsubscribe] of watched) {
+      if (active.has(environmentId)) continue;
+      unsubscribe();
+      watched.delete(environmentId);
+    }
+    for (const environmentId of active)
+      if (!watched.has(environmentId)) watched.set(environmentId, watch(environmentId));
+  };
+  const unsubscribeIds = input.registry.subscribe(input.environmentIdsAtom, sync, {
+    immediate: true,
+  });
+  return () => {
+    unsubscribeIds();
+    for (const unsubscribe of watched.values()) unsubscribe();
+    watched.clear();
+  };
 }

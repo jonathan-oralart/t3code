@@ -73,6 +73,7 @@ const environmentReadAloud = createEnvironmentReadAloud({
 });
 
 export const warmReadAloud = environmentReadAloud.warm;
+export const readAloudLatestReply = environmentReadAloud.latestReply;
 
 export const readAloudController = createReadAloudController(
   async (text, settings, signal, from) => {
