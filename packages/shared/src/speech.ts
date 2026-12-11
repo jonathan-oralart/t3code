@@ -198,16 +198,23 @@ export function resolveSpeechVocabulary(input: {
   return { speechCustomWords, speechHints };
 }
 
-/** Binary requests contain a four-byte JSON length, UTF-8 options, then unencoded PCM. */
+export type SpeechPcmEncoding = "f32" | "i16";
+
+const PCM_INT16_FLAG = 0x80000000;
+
+/** Binary requests contain a four-byte JSON length (bit 31 = Int16 PCM), UTF-8 options, then PCM. */
 export function encodeSpeechPcmRequest(
   pcm: Uint8Array,
   options: SpeechTranscriptionOptions,
+  encoding: SpeechPcmEncoding = "f32",
 ): Uint8Array<ArrayBuffer> {
   const metadata = new TextEncoder().encode(encodeOptions(options));
   if (metadata.byteLength > SPEECH_MAX_OPTIONS_BYTES)
     throw new Error("Speech options are too large.");
   const body = new Uint8Array(4 + metadata.byteLength + pcm.byteLength);
-  new DataView(body.buffer).setUint32(0, metadata.byteLength, true);
+  const header =
+    encoding === "i16" ? (metadata.byteLength | PCM_INT16_FLAG) >>> 0 : metadata.byteLength;
+  new DataView(body.buffer).setUint32(0, header, true);
   body.set(metadata, 4);
   body.set(pcm, 4 + metadata.byteLength);
   return body;
@@ -215,11 +222,22 @@ export function encodeSpeechPcmRequest(
 
 export function decodeSpeechPcmRequest(body: Uint8Array) {
   if (body.byteLength < 4) throw new Error("Missing speech options.");
-  const length = new DataView(body.buffer, body.byteOffset, body.byteLength).getUint32(0, true);
+  const rawLength = new DataView(body.buffer, body.byteOffset, body.byteLength).getUint32(0, true);
+  const isInt16 = (rawLength & PCM_INT16_FLAG) !== 0;
+  const length = rawLength & 0x7fffffff;
   if (length > SPEECH_MAX_OPTIONS_BYTES || 4 + length >= body.byteLength)
     throw new Error("Invalid speech options length.");
   const options = decodeOptions(
     new TextDecoder("utf-8", { fatal: true }).decode(body.subarray(4, 4 + length)),
   );
-  return { pcm: body.subarray(4 + length), options };
+  const rawPcm = body.subarray(4 + length);
+  if (!isInt16) return { pcm: rawPcm, options };
+  if (rawPcm.byteLength % 2 !== 0) throw new Error("Invalid Int16 PCM payload.");
+  const sampleCount = rawPcm.byteLength / 2;
+  const view = new DataView(rawPcm.buffer, rawPcm.byteOffset, rawPcm.byteLength);
+  const f32 = new Float32Array(sampleCount);
+  for (let i = 0; i < sampleCount; i++) {
+    f32[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return { pcm: new Uint8Array(f32.buffer), options };
 }

@@ -51,13 +51,7 @@ export function createEnvironmentTranscriber(input: {
               message: m(msg("This recording couldn’t be read. Try recording again.")),
             });
           }
-          const samples =
-            decoded.byteOffset % 2 === 0
-              ? new Int16Array(decoded.buffer, decoded.byteOffset, decoded.byteLength / 2)
-              : new Int16Array(Uint8Array.from(decoded).buffer);
-          const pcm = new Float32Array(samples.length);
-          for (let i = 0; i < samples.length; i++) pcm[i] = samples[i]! / 32768;
-          const text = await input.upload(new Uint8Array(pcm.buffer), signal);
+          const text = await input.upload(decoded, signal);
           check(signal);
           return text;
         },

@@ -59,18 +59,6 @@ const WISPR_FLOW_MODEL = {
 
 const isWisprFlowModelId = (modelId: string) => modelId === WISPR_FLOW_MODEL.id;
 
-function concatFloat32(chunks: readonly Float32Array[]): Float32Array {
-  let total = 0;
-  for (const chunk of chunks) total += chunk.length;
-  const out = new Float32Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return out;
-}
-
 const PREPARED_MODEL_IDLE_MS = 5 * 60_000;
 
 export class SpeechInvalidAudioError extends Schema.TaggedError<SpeechInvalidAudioError>()(
@@ -95,6 +83,22 @@ export function decodeSpeechPcm(pcmBytes: Uint8Array): Float32Array {
         message: "audio contains an invalid PCM sample",
       });
     }
+  }
+  return pcm;
+}
+
+function decodeSpeechPcmInt16(pcmBytes: Uint8Array): Float32Array {
+  if (pcmBytes.byteLength === 0 || pcmBytes.byteLength % 2 !== 0) {
+    throw new SpeechInvalidAudioError({
+      byteLength: pcmBytes.byteLength,
+      message: "audio must be non-empty 16-bit PCM",
+    });
+  }
+  const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, pcmBytes.byteLength);
+  const sampleCount = pcmBytes.byteLength / 2;
+  const pcm = new Float32Array(sampleCount);
+  for (let i = 0; i < sampleCount; i++) {
+    pcm[i] = view.getInt16(i * 2, true) / 32768;
   }
   return pcm;
 }
@@ -156,6 +160,11 @@ export type SpeechStream = {
   readonly finish: Effect.Effect<string, SpeechError>;
 };
 
+export interface SpeechStreamStartOptions {
+  readonly encoding?: "f32" | "i16" | undefined;
+  readonly onPartial?: ((text: SpeechStreamText) => void) | undefined;
+}
+
 export class SpeechService extends Context.Service<
   SpeechService,
   {
@@ -177,6 +186,7 @@ export class SpeechService extends Context.Service<
     ) => Effect.Effect<string, SpeechError>;
     readonly startStream: (
       options: SpeechTranscriptionOptions,
+      streamOptions?: SpeechStreamStartOptions,
     ) => Effect.Effect<SpeechStream, SpeechError, Scope.Scope>;
     readonly updateAcceleration: (
       acceleration: SpeechAcceleration,
@@ -505,6 +515,7 @@ const make = Effect.gen(function* () {
   ): Effect.fn.Return<EnvironmentSpeechStatus> {
     if (isWisprSelected(settings)) {
       const ready = WisprFlow.isWisprFlowAvailable(wisprSessionPath);
+      if (ready) WisprFlow.prewarmWisprFlowConnection(wisprSessionPath);
       const gpuDevices = yield* discoverGpuDevices.pipe(Effect.orElseSucceed(() => []));
       return {
         supported: true,
@@ -823,7 +834,10 @@ const make = Effect.gen(function* () {
   );
 
   // Stream setup shares the public startStream span.
-  const openStream = Effect.fnUntraced(function* (options: SpeechTranscriptionOptions) {
+  const openStream = Effect.fnUntraced(function* (
+    options: SpeechTranscriptionOptions,
+    streamOptions?: SpeechStreamStartOptions,
+  ) {
     const operation = "streaming transcription";
     const released = Promise.withResolvers<void>();
     // @effect-diagnostics-next-line abortControllerInEffect:off - Stream cancellation must abort native work independently of the caller fiber.
@@ -877,7 +891,24 @@ const make = Effect.gen(function* () {
       if (!WisprFlow.isWisprFlowAvailable(wisprSessionPath)) {
         return yield* new SpeechModelNotFoundError({ modelId: WISPR_FLOW_MODEL.id });
       }
-      const received: Float32Array[] = [];
+      const dictionary = normalizeSpeechCustomWords(options.speechCustomWords);
+      const correct = makeSpeechTextCorrector(
+        dictionary.map(({ term }) => term),
+        dictionary,
+      );
+      const isInt16 = streamOptions?.encoding === "i16";
+      const onPartial = streamOptions?.onPartial
+        ? (raw: string) => {
+            const text = correct(raw).trim();
+            if (text) streamOptions.onPartial?.({ committed: "", tentative: text });
+          }
+        : undefined;
+      const wisprStream = yield* WisprFlow.openWisprFlowStream(
+        options,
+        wisprSessionPath,
+        onPartial,
+      ).pipe(Effect.mapError((cause) => new SpeechOperationError({ operation, cause })));
+      yield* Effect.addFinalizer(() => Effect.sync(() => wisprStream.close()));
       let busy = false;
       return {
         feed: (bytes: Uint8Array) =>
@@ -895,7 +926,17 @@ const make = Effect.gen(function* () {
             }
             return Effect.try({
               try: () => {
-                received.push(decodeSpeechPcm(bytes));
+                if (isInt16) {
+                  if (bytes.byteLength % 2 !== 0) {
+                    throw new SpeechInvalidAudioError({
+                      byteLength: bytes.byteLength,
+                      message: "Speech Int16 PCM must contain complete 16-bit samples.",
+                    });
+                  }
+                  wisprStream.feedPcm16(bytes);
+                } else {
+                  wisprStream.feed(decodeSpeechPcm(bytes));
+                }
                 return { revision: 0, text: null };
               },
               catch: (cause) => speechError(operation, cause),
@@ -906,13 +947,9 @@ const make = Effect.gen(function* () {
             return Effect.fail(speechError(operation, new Error("Speech stream is not ready.")));
           }
           busy = true;
-          const combined = concatFloat32(received);
-          if (combined.length === 0) {
-            busy = false;
-            finished = true;
-            return Effect.succeed("");
-          }
-          return transcribeWisprFlow(combined, options).pipe(
+          return wisprStream.finish.pipe(
+            Effect.map((text) => correct(text).trim()),
+            Effect.mapError((cause) => new SpeechOperationError({ operation, cause })),
             Effect.tap(() =>
               Effect.sync(() => {
                 finished = true;
@@ -1018,7 +1055,10 @@ const make = Effect.gen(function* () {
               byteLength: bytes.byteLength,
               message: "Speech stream audio limit exceeded.",
             });
-          const pcm = decodeSpeechPcm(bytes);
+          const pcm =
+            streamOptions?.encoding === "i16"
+              ? decodeSpeechPcmInt16(bytes)
+              : decodeSpeechPcm(bytes);
           received.push(pcm);
           let update: Awaited<ReturnType<LoadedModel["feed"]>> | undefined;
           try {
@@ -1076,9 +1116,12 @@ const make = Effect.gen(function* () {
       ),
     ),
     transcribe,
-    startStream: Effect.fn("SpeechService.startStream")(function* (options) {
+    startStream: Effect.fn("SpeechService.startStream")(function* (
+      options: SpeechTranscriptionOptions,
+      streamOptions?: SpeechStreamStartOptions,
+    ) {
       const session = yield* Scope.fork(yield* Effect.scope);
-      return yield* openStream(options).pipe(
+      return yield* openStream(options, streamOptions).pipe(
         Scope.provide(session),
         Effect.onError((cause) => Scope.close(session, Exit.failCause(cause))),
       );

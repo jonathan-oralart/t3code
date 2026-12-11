@@ -13,11 +13,15 @@ import {
   getEnvironmentSpeechModels,
   getCloudSpeechKeys,
   getCloudSpeechModels,
+  getEnvironmentSpeechStreamUrl,
+  openSpeechStream,
   requireCloudSpeechKey,
   transcribeCloudPcm,
   getEnvironmentSpeechStatus,
   transcribeEnvironmentPcm,
+  throwIfVoiceTranscriptionAborted,
   VoiceTranscriptionError,
+  type VoiceTranscriber,
 } from "@t3tools/client-runtime/voice-input";
 import { FetchHttpClient, type HttpClient } from "effect/http";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
@@ -34,6 +38,7 @@ import { environmentSession, sessionHasScope } from "../../state/session";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { uuidv4 } from "../../lib/uuid";
 import { createEnvironmentTranscriber } from "./environmentTranscriber";
+import { getNativePcmStreamModule } from "./iosPcmStreamRecorder";
 import { readVoiceGrant, writeVoiceGrant, type VoiceGrant } from "./voiceGrantStorage";
 
 const storedGrant = Atom.make(Effect.promise(readVoiceGrant)).pipe(Atom.keepAlive);
@@ -92,6 +97,7 @@ const native = requireOptionalNativeModule<{
   decodeRecording?: (uri: string) => Promise<Uint8Array>;
 }>("T3VoiceTranscription");
 export const hasEnvironmentVoiceCapture = typeof native?.decodeRecording === "function";
+export const hasNativePcmStream = getNativePcmStreamModule() !== null;
 
 const voiceConnections = (capability: "voiceTranscription" | "cloudVoiceTranscription") =>
   Atom.family((id: EnvironmentId) =>
@@ -138,11 +144,159 @@ export function runSpeech<A, E>(
     { signal },
   );
 }
+function concatUint8Arrays(chunks: readonly Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const chunk of chunks) total += chunk.byteLength;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+function streamingEnvironmentTranscriber(
+  prepared: PreparedConnection,
+  canSend: () => boolean,
+): VoiceTranscriber {
+  const nativeStream = getNativePcmStreamModule()!;
+  return {
+    async prepare({ signal }) {
+      const check = (s: AbortSignal) => {
+        throwIfVoiceTranscriptionAborted(s);
+        if (!canSend()) {
+          throw new VoiceTranscriptionError({
+            code: "cancelled",
+            message: m(msg("Your transcription choice changed.")),
+          });
+        }
+      };
+      check(signal);
+      let locale = "auto";
+      let stream: ReturnType<typeof openSpeechStream> | null = null;
+      let fallbackChunks: Uint8Array[] = [];
+      let streamError: Error | null = null;
+      let stopped = false;
+
+      const sub = nativeStream.addListener!("onPcmChunk", ({ pcm }) => {
+        if (stopped || signal.aborted || !pcm?.byteLength) return;
+        const copy = new Uint8Array(pcm);
+        if (stream) stream.feedBytes(copy);
+        else fallbackChunks.push(copy);
+      });
+
+      const cleanup = () => {
+        if (stopped) return;
+        stopped = true;
+        sub.remove();
+      };
+
+      const ready = (async () => {
+        const status = await runSpeech(getEnvironmentSpeechStatus(prepared), signal, canSend);
+        check(signal);
+        if (!status.supported)
+          throw new VoiceTranscriptionError({ code: "unavailable", message: status.reason });
+        if (status.state === "missing-model")
+          throw new VoiceTranscriptionError({
+            code: "unavailable",
+            message: m(
+              msg(
+                "Install a transcription model for this environment in Settings → Voice, then try again.",
+              ),
+            ),
+          });
+        locale = status.languages
+          ? effectiveSpeechLanguage(
+              {
+                languages: status.languages,
+                supportsLanguageDetection: status.supportsLanguageDetection ?? false,
+              },
+              "auto",
+            )
+          : "auto";
+        if (status.supportsBufferedStreaming || status.supportsStreaming) {
+          const url = await runSpeech(getEnvironmentSpeechStreamUrl(prepared), signal, canSend);
+          check(signal);
+          if (!stopped) {
+            stream = openSpeechStream({
+              url,
+              options: DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+              encoding: "i16",
+              signal,
+              canSend,
+              onText: () => {},
+              onError: (err) => {
+                streamError = err;
+              },
+            });
+            for (const chunk of fallbackChunks) stream.feedBytes(chunk);
+            fallbackChunks = [];
+          }
+        }
+      })();
+      void ready.catch(() => {});
+
+      const streaming = {
+        async finish({ signal: finishSignal }: { readonly signal: AbortSignal }) {
+          try {
+            await ready;
+            check(finishSignal);
+            cleanup();
+            if (stream) {
+              if (streamError) throw streamError;
+              const text = await stream.finish();
+              check(finishSignal);
+              return text;
+            }
+            const combined = concatUint8Arrays(fallbackChunks);
+            fallbackChunks = [];
+            if (combined.byteLength === 0) return "";
+            const result = await runSpeech(
+              transcribeEnvironmentPcm(
+                prepared,
+                combined,
+                DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+                canSend,
+                "i16",
+              ),
+              finishSignal,
+              canSend,
+            );
+            check(finishSignal);
+            return result.text;
+          } finally {
+            cleanup();
+          }
+        },
+        cancel() {
+          cleanup();
+          fallbackChunks = [];
+          stream?.cancel();
+        },
+      };
+
+      return {
+        get locale() {
+          return locale;
+        },
+        streaming,
+        async transcribe(_uri, { signal: transcribeSignal }) {
+          return streaming.finish({ signal: transcribeSignal });
+        },
+      };
+    },
+  };
+}
+
 function environmentTranscriber(
   prepared: PreparedConnection,
   canSend: () => boolean,
   cloud?: CloudDestination,
 ) {
+  if (!cloud && hasNativePcmStream) {
+    return streamingEnvironmentTranscriber(prepared, canSend);
+  }
   const provider = cloud?.provider;
   const model = cloud?.provider === "openrouter" ? cloud.model : undefined;
   return createEnvironmentTranscriber({
@@ -193,12 +347,14 @@ function environmentTranscriber(
                 DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
                 canSend,
                 model,
+                "i16",
               )
             : transcribeEnvironmentPcm(
                 prepared,
                 pcm,
                 DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
                 canSend,
+                "i16",
               ),
           signal,
           canSend,
@@ -264,4 +420,11 @@ export const voiceRouteAtom = Atom.make((get) => {
         cloud,
       ),
   };
+});
+
+export const voiceRouteIsStreamingAtom = Atom.make((get) => {
+  if (!hasNativePcmStream) return false;
+  const grant = get(voiceGrantAtom);
+  if (!grant || grant.destination.kind !== "environment") return false;
+  return get(voiceConnectionAtom(grant.destination.environmentId)) !== null;
 });

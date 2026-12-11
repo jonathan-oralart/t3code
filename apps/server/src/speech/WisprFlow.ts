@@ -156,6 +156,8 @@ class WisprFlowError extends Schema.TaggedError<WisprFlowError>()("WisprFlowErro
   }
 }
 
+const isWisprFlowError = Schema.is(WisprFlowError);
+
 interface WisprFlowSession {
   readonly accessToken: string;
   readonly userId: string;
@@ -264,8 +266,21 @@ export function isWisprFlowAvailable(sessionPath: string): boolean {
   return readWisprFlowSession(sessionPath) !== undefined;
 }
 
+export function encodePcmFloat32ToInt16(pcm: Float32Array): Uint8Array {
+  const buffer = new ArrayBuffer(pcm.length * 2);
+  const view = new DataView(buffer);
+  for (let i = 0; i < pcm.length; i++) {
+    const sample = pcm[i]!;
+    const clamped = sample < -1 ? -1 : sample > 1 ? 1 : sample;
+    const int16 = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+    view.setInt16(i * 2, int16, true);
+  }
+  return new Uint8Array(buffer);
+}
+
 export function encodePcmFloat32ToWav(pcm: Float32Array): Uint8Array {
-  const dataSize = pcm.length * 2;
+  const pcm16 = encodePcmFloat32ToInt16(pcm);
+  const dataSize = pcm16.byteLength;
   const buffer = new ArrayBuffer(44 + dataSize);
   const view = new DataView(buffer);
   const bytes = new Uint8Array(buffer);
@@ -283,13 +298,7 @@ export function encodePcmFloat32ToWav(pcm: Float32Array): Uint8Array {
   view.setUint16(34, 16, true);
   bytes.set([0x64, 0x61, 0x74, 0x61], 36); // "data"
   view.setUint32(40, dataSize, true);
-
-  for (let i = 0; i < pcm.length; i++) {
-    const sample = pcm[i]!;
-    const clamped = sample < -1 ? -1 : sample > 1 ? 1 : sample;
-    const int16 = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
-    view.setInt16(44 + i * 2, int16, true);
-  }
+  bytes.set(pcm16, 44);
   return bytes;
 }
 
@@ -343,13 +352,12 @@ function encodeCommit(final: boolean): Uint8Array {
   return encodeInt(4, final ? 1 : 2);
 }
 
-export function encodeWisprFlowRequests(input: {
+export function encodeWisprFlowInitRequest(input: {
   readonly userId: string;
-  readonly wav: Uint8Array;
   readonly languages: readonly number[];
   readonly dictionary: readonly string[];
   readonly removeFillerWords: boolean;
-}): readonly [Uint8Array, Uint8Array] {
+}): Uint8Array {
   const sessionId = NodeCrypto.randomUUID();
   const requestId = NodeCrypto.randomUUID();
 
@@ -391,7 +399,24 @@ export function encodeWisprFlowRequests(input: {
     encodeMessage(1, metadata),
     encodeMessage(2, concatBytes(prefParts)),
   ]);
-  const initRequest = concatBytes([encodeMessage(1, initBody), encodeCommit(false)]);
+  return concatBytes([encodeMessage(1, initBody), encodeCommit(false)]);
+}
+
+export function encodeWisprFlowPcmChunkRequest(pcm16: Uint8Array, final: boolean): Uint8Array {
+  return concatBytes([
+    encodeMessage(3, encodeMessage(1, encodeBytes(1, pcm16))),
+    encodeCommit(final),
+  ]);
+}
+
+export function encodeWisprFlowRequests(input: {
+  readonly userId: string;
+  readonly wav: Uint8Array;
+  readonly languages: readonly number[];
+  readonly dictionary: readonly string[];
+  readonly removeFillerWords: boolean;
+}): readonly [Uint8Array, Uint8Array] {
+  const initRequest = encodeWisprFlowInitRequest(input);
   const audioRequest = concatBytes([
     encodeMessage(3, encodeMessage(2, encodeBytes(1, input.wav))),
     encodeCommit(true),
@@ -542,15 +567,86 @@ function extractGrpcFrames(buffer: Uint8Array): {
   return { frames, remainder: buffer.subarray(offset) };
 }
 
-function sendGrpcStream(
+let pooledHttp2Client: NodeHttp2.ClientHttp2Session | undefined;
+let pingInFlight = false;
+
+function clearPooledClient(client: NodeHttp2.ClientHttp2Session) {
+  if (pooledHttp2Client === client) pooledHttp2Client = undefined;
+}
+
+function getOrConnectHttp2Client(): {
+  readonly client: NodeHttp2.ClientHttp2Session;
+  readonly reused: boolean;
+} {
+  if (pooledHttp2Client && !pooledHttp2Client.closed && !pooledHttp2Client.destroyed) {
+    return { client: pooledHttp2Client, reused: true };
+  }
+  const client = NodeHttp2.connect(`https://${WISPR_FLOW_HOST}:${WISPR_FLOW_PORT}`);
+  // Keep pooled idle sockets from holding the Node/Electron event loop open on exit.
+  client.unref();
+  client.on("connect", (_session, socket) => {
+    if ("setNoDelay" in socket && typeof socket.setNoDelay === "function") {
+      socket.setNoDelay(true);
+    }
+  });
+  client.on("close", () => clearPooledClient(client));
+  client.on("goaway", () => clearPooledClient(client));
+  client.on("error", () => clearPooledClient(client));
+  pooledHttp2Client = client;
+  return { client, reused: false };
+}
+
+export function prewarmWisprFlowConnection(sessionPath: string): void {
+  if (!isWisprFlowAvailable(sessionPath)) return;
+  try {
+    const { client, reused } = getOrConnectHttp2Client();
+    if (reused && !pingInFlight) {
+      pingInFlight = true;
+      client.ping((err) => {
+        pingInFlight = false;
+        if (!err) return;
+        clearPooledClient(client);
+        try {
+          client.close();
+        } catch {
+          // Best-effort cleanup.
+        }
+        try {
+          getOrConnectHttp2Client();
+        } catch {
+          // Best-effort reconnect.
+        }
+      });
+    }
+  } catch {
+    // Best-effort connection warm-up.
+  }
+}
+
+function createGrpcRequest(client: NodeHttp2.ClientHttp2Session, accessToken: string) {
+  return client.request({
+    ":method": "POST",
+    ":path": WISPR_FLOW_METHOD,
+    "content-type": "application/grpc",
+    te: "trailers",
+    authorization: `Bearer ${accessToken}`,
+    "flow-debug": "false",
+    "disable-formatting": "false",
+  });
+}
+
+function sendGrpcStreamOnce(
+  client: NodeHttp2.ClientHttp2Session,
   requests: readonly Uint8Array[],
   accessToken: string,
   signal?: AbortSignal,
 ): Promise<Uint8Array[]> {
   return new Promise<Uint8Array[]>((resolve, reject) => {
     let settled = false;
-    const client = NodeHttp2.connect(`https://${WISPR_FLOW_HOST}:${WISPR_FLOW_PORT}`);
     let req: NodeHttp2.ClientHttp2Stream | undefined;
+
+    const onClientError = (cause: unknown) =>
+      finish({ ok: false, error: new WisprFlowError({ reason: "transport-error", cause }) });
 
     const finish = (
       outcome: { ok: true; frames: Uint8Array[] } | { ok: false; error: unknown },
@@ -558,13 +654,9 @@ function sendGrpcStream(
       if (settled) return;
       settled = true;
       signal?.removeEventListener("abort", onAbort);
+      client.removeListener("error", onClientError);
       try {
         req?.close();
-      } catch {
-        // Best-effort cleanup.
-      }
-      try {
-        client.close();
       } catch {
         // Best-effort cleanup.
       }
@@ -579,20 +671,9 @@ function sendGrpcStream(
       return;
     }
     signal?.addEventListener("abort", onAbort, { once: true });
+    client.on("error", onClientError);
 
-    client.on("error", (cause) =>
-      finish({ ok: false, error: new WisprFlowError({ reason: "transport-error", cause }) }),
-    );
-
-    req = client.request({
-      ":method": "POST",
-      ":path": WISPR_FLOW_METHOD,
-      "content-type": "application/grpc",
-      te: "trailers",
-      authorization: `Bearer ${accessToken}`,
-      "flow-debug": "false",
-      "disable-formatting": "false",
-    });
+    req = createGrpcRequest(client, accessToken);
 
     let httpStatus: number | undefined;
     let grpcStatus: string | undefined;
@@ -671,13 +752,227 @@ function sendGrpcStream(
   });
 }
 
+async function sendGrpcStream(
+  requests: readonly Uint8Array[],
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<Uint8Array[]> {
+  const { client, reused } = getOrConnectHttp2Client();
+  try {
+    return await sendGrpcStreamOnce(client, requests, accessToken, signal);
+  } catch (error) {
+    if (
+      !reused ||
+      signal?.aborted ||
+      (isWisprFlowError(error) && error.reason === "session-expired")
+    ) {
+      throw error;
+    }
+    clearPooledClient(client);
+    try {
+      client.close();
+    } catch {
+      // Best-effort cleanup.
+    }
+    const fresh = getOrConnectHttp2Client();
+    return sendGrpcStreamOnce(fresh.client, requests, accessToken, signal);
+  }
+}
+
+export interface WisprFlowLiveStream {
+  readonly feed: (pcm: Float32Array) => void;
+  readonly feedPcm16: (pcm16: Uint8Array) => void;
+  readonly finish: Effect.Effect<string, WisprFlowError>;
+  readonly close: () => void;
+}
+
+export const openWisprFlowStream = Effect.fn("WisprFlow.openStream")(function* (
+  options: SpeechTranscriptionOptions,
+  sessionPath: string,
+  onPartial?: (text: string) => void,
+) {
+  const session = readWisprFlowSession(sessionPath);
+  if (!session) return yield* new WisprFlowError({ reason: "not-signed-in" });
+  const nowSeconds = (yield* Clock.currentTimeMillis) / 1000;
+  if (session.expiresAt !== null && nowSeconds >= session.expiresAt) {
+    return yield* new WisprFlowError({ reason: "session-expired" });
+  }
+  const dictionary = normalizeSpeechCustomWords(options.speechCustomWords);
+  const recognitionWords = speechRecognitionWords(
+    options.speechHints,
+    dictionary.map(({ term }) => term),
+  );
+  const initRequest = encodeWisprFlowInitRequest({
+    userId: session.userId,
+    languages: resolveWisprLanguages(options.speechLanguage),
+    dictionary: recognitionWords,
+    removeFillerWords: options.speechRemoveFillerWords,
+  });
+
+  const { client } = getOrConnectHttp2Client();
+  const req = createGrpcRequest(client, session.accessToken);
+  let httpStatus: number | undefined;
+  let grpcStatus: string | undefined;
+  let grpcMessage: string | undefined;
+  let pending: Uint8Array = new Uint8Array(0);
+  const allFrames: Uint8Array[] = [];
+  let lastPartial = "";
+  let hasAudio = false;
+  let ended = false;
+  let streamError: unknown;
+  const done = Promise.withResolvers<Uint8Array[]>();
+  void done.promise.catch(() => undefined);
+
+  const onClientError = (cause: unknown) =>
+    fail(new WisprFlowError({ reason: "transport-error", cause }));
+
+  const fail = (error: unknown) => {
+    if (ended) return;
+    ended = true;
+    streamError = error;
+    client.removeListener("error", onClientError);
+    try {
+      req.close();
+    } catch {
+      // Best-effort cleanup.
+    }
+    done.reject(error);
+  };
+
+  const succeed = () => {
+    if (ended) return;
+    ended = true;
+    client.removeListener("error", onClientError);
+    if (httpStatus !== undefined && httpStatus !== 200) {
+      const reason =
+        httpStatus === 401 || httpStatus === 403 ? "session-expired" : "transport-error";
+      done.reject(new WisprFlowError({ reason, cause: new Error(`HTTP ${httpStatus}`) }));
+      return;
+    }
+    if (grpcStatus !== undefined && grpcStatus !== "0") {
+      const reason = grpcStatus === "16" ? "session-expired" : "transport-error";
+      done.reject(
+        new WisprFlowError({
+          reason,
+          cause: new Error(`gRPC status ${grpcStatus}${grpcMessage ? `: ${grpcMessage}` : ""}`),
+        }),
+      );
+      return;
+    }
+    done.resolve(allFrames);
+  };
+
+  client.on("error", onClientError);
+  req.on("response", (headers) => {
+    const status = headers[":status"];
+    httpStatus = typeof status === "number" ? status : Number(status);
+    if (headers["grpc-status"] !== undefined) grpcStatus = String(headers["grpc-status"]);
+    if (headers["grpc-message"] !== undefined) grpcMessage = String(headers["grpc-message"]);
+  });
+  req.on("trailers", (headers) => {
+    if (headers["grpc-status"] !== undefined) grpcStatus = String(headers["grpc-status"]);
+    if (headers["grpc-message"] !== undefined) grpcMessage = String(headers["grpc-message"]);
+  });
+  req.on("data", (chunk: Buffer) => {
+    try {
+      const combined =
+        pending.byteLength > 0 ? concatBytes([pending, chunk]) : new Uint8Array(chunk);
+      const extracted = extractGrpcFrames(combined);
+      allFrames.push(...extracted.frames);
+      pending = extracted.remainder;
+      if (onPartial && extracted.frames.length > 0) {
+        const partial = decodeWisprFlowResponses(allFrames).final;
+        if (partial && partial !== lastPartial) {
+          lastPartial = partial;
+          onPartial(partial);
+        }
+      }
+    } catch (error) {
+      fail(error);
+    }
+  });
+  req.on("error", (cause) => fail(new WisprFlowError({ reason: "transport-error", cause })));
+  req.on("end", succeed);
+
+  req.write(frameGrpcMessage(initRequest));
+
+  const close = () => {
+    if (ended) return;
+    ended = true;
+    client.removeListener("error", onClientError);
+    try {
+      req.close();
+    } catch {
+      // Best-effort cleanup.
+    }
+    done.resolve(allFrames);
+  };
+
+  const feedPcm16 = (pcm16: Uint8Array) => {
+    if (ended || pcm16.byteLength === 0) return;
+    hasAudio = true;
+    req.write(frameGrpcMessage(encodeWisprFlowPcmChunkRequest(pcm16, false)));
+  };
+
+  const feed = (pcm: Float32Array) => {
+    if (ended || pcm.length === 0) return;
+    feedPcm16(encodePcmFloat32ToInt16(pcm));
+  };
+
+  const finish = Effect.suspend(() => {
+    if (streamError !== undefined) {
+      return Effect.fail(
+        isWisprFlowError(streamError)
+          ? streamError
+          : new WisprFlowError({ reason: "transport-error", cause: streamError }),
+      );
+    }
+    if (!hasAudio) {
+      close();
+      return Effect.succeed("");
+    }
+    return Effect.tryPromise({
+      try: (signal) => {
+        if (signal.aborted) {
+          close();
+          throw new WisprFlowError({ reason: "transport-error" });
+        }
+        const onAbort = () => fail(new WisprFlowError({ reason: "transport-error" }));
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (!ended) {
+          req.write(frameGrpcMessage(encodeWisprFlowPcmChunkRequest(new Uint8Array(0), true)));
+          req.end();
+        }
+        return done.promise.finally(() => signal.removeEventListener("abort", onAbort));
+      },
+      catch: (cause) =>
+        isWisprFlowError(cause) ? cause : new WisprFlowError({ reason: "transport-error", cause }),
+    }).pipe(
+      Effect.timeout(WISPR_FLOW_TIMEOUT),
+      Effect.catchTags({
+        TimeoutError: (cause) =>
+          Effect.fail(new WisprFlowError({ reason: "transport-error", cause })),
+      }),
+      Effect.flatMap((frames) =>
+        Effect.try({
+          try: () => decodeWisprFlowResponses(frames).final,
+          catch: (cause) =>
+            isWisprFlowError(cause)
+              ? cause
+              : new WisprFlowError({ reason: "protocol-error", cause }),
+        }),
+      ),
+    );
+  });
+
+  return { feed, feedPcm16, finish, close } satisfies WisprFlowLiveStream;
+});
+
 function resolveWisprLanguages(language: string): readonly number[] {
   if (language === "auto") return [];
   const code = LANGUAGE_CODES[language.toLowerCase()];
   return code !== undefined ? [code] : [];
 }
-
-const isWisprFlowError = Schema.is(WisprFlowError);
 
 export const transcribeWithWisprFlow = Effect.fn("WisprFlow.transcribe")(function* (
   pcm: Float32Array,

@@ -413,7 +413,11 @@ const SPEECH_SAMPLE_RATE = 16_000;
 export const SPEECH_STREAM_MAX_CHUNK_BYTES = SPEECH_SAMPLE_RATE * 4;
 
 export const SpeechStreamCommand = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("start"), options: SpeechTranscriptionOptions }),
+  Schema.Struct({
+    type: Schema.Literal("start"),
+    options: SpeechTranscriptionOptions,
+    encoding: Schema.optionalKey(Schema.Literals(["f32", "i16"])),
+  }),
   Schema.Struct({ type: Schema.Literal("finish") }),
 ]);
 
@@ -429,6 +433,10 @@ export const SpeechStreamEvent = Schema.Union([
     type: Schema.Literal("update"),
     revision: Schema.Int,
     text: Schema.NullOr(SpeechStreamText),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("partial"),
+    text: SpeechStreamText,
   }),
   Schema.Struct({ type: Schema.Literal("finished"), text: Schema.String }),
   Schema.Struct({ type: Schema.Literal("error"), message: Schema.String }),

@@ -1,5 +1,5 @@
 import type { SpeechSynthesisProvider, SpeechSynthesisRequest } from "@t3tools/contracts";
-import { encodeSpeechPcmRequest } from "@t3tools/shared/speech";
+import { encodeSpeechPcmRequest, type SpeechPcmEncoding } from "@t3tools/shared/speech";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -184,6 +184,7 @@ export const transcribeCloudPcm = (
   options: SpeechTranscriptionOptions,
   canSend: () => boolean,
   model?: CloudSpeechModelId,
+  encoding: SpeechPcmEncoding = "f32",
 ) => {
   const query = model === undefined ? {} : { model };
   return request({
@@ -198,7 +199,7 @@ export const transcribeCloudPcm = (
         headers,
         params: { provider },
         query,
-        payload: encodeSpeechPcmRequest(pcm, options),
+        payload: encodeSpeechPcmRequest(pcm, options, encoding),
       }),
   }).pipe(
     Effect.mapError((error) =>
@@ -302,6 +303,7 @@ export const transcribeEnvironmentPcm = (
   pcm: Uint8Array,
   options: SpeechTranscriptionOptions,
   canSend: () => boolean,
+  encoding: SpeechPcmEncoding = "f32",
 ) =>
   request({
     group: "voice",
@@ -313,7 +315,7 @@ export const transcribeEnvironmentPcm = (
     run: ({ client, headers }) =>
       client.transcribe({
         headers,
-        payload: encodeSpeechPcmRequest(pcm, options),
+        payload: encodeSpeechPcmRequest(pcm, options, encoding),
       }),
   });
 

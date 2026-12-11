@@ -25,9 +25,9 @@ it("never uploads a recording whose grant changed while the phone decoded it", a
   expect(upload).not.toHaveBeenCalled();
 });
 
-it("uploads normalized mono samples only after the recording is finished", async () => {
+it("uploads raw Int16 mono samples only after the recording is finished", async () => {
   const upload = vi.fn(async (bytes: Uint8Array) => {
-    expect(Array.from(new Float32Array(Uint8Array.from(bytes).buffer))).toEqual([-1, 0.5]);
+    expect(Array.from(bytes)).toEqual([0, 128, 0, 64]);
     return "hello";
   });
   const ready = Promise.withResolvers<string>();

@@ -15,6 +15,7 @@ const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(SpeechStreamE
 export function openSpeechStream(input: {
   readonly url: string;
   readonly options: SpeechTranscriptionOptions;
+  readonly encoding?: "f32" | "i16";
   readonly signal: AbortSignal;
   readonly canSend: () => boolean;
   readonly onText: (text: SpeechStreamText) => void;
@@ -77,7 +78,15 @@ export function openSpeechStream(input: {
   };
   socket.addEventListener("open", () => {
     if (!input.canSend()) return fail(translatableError(msg("Voice consent was revoked.")));
-    if (!closed) socket.send(JSON.stringify({ type: "start", options: input.options }));
+    if (!closed) {
+      socket.send(
+        JSON.stringify(
+          input.encoding
+            ? { type: "start", options: input.options, encoding: input.encoding }
+            : { type: "start", options: input.options },
+        ),
+      );
+    }
   });
   socket.addEventListener("message", (event) => {
     if (closed) return;
@@ -100,6 +109,9 @@ export function openSpeechStream(input: {
           if (message.text) input.onText(message.text);
           pump();
           if (inFlight.length) armTimeout();
+          break;
+        case "partial":
+          input.onText(message.text);
           break;
         case "finished":
           if (!finishSent) throw translatableError(msg("Unexpected speech stream response."));
@@ -126,33 +138,36 @@ export function openSpeechStream(input: {
   input.signal.addEventListener("abort", abort, { once: true });
   armTimeout();
   if (input.signal.aborted) abort();
+  const feedBytes = (bytes: Uint8Array) => {
+    if (closed || finishing || bytes.byteLength === 0) return;
+    let offset = 0;
+    while (offset < bytes.length) {
+      const tail = queue.at(-1);
+      const available = tail ? SPEECH_STREAM_MAX_CHUNK_BYTES - tail.byteLength : 0;
+      if (tail && available > 0) {
+        const appended = Math.min(available, bytes.length - offset);
+        const merged = new Uint8Array(tail.byteLength + appended);
+        merged.set(tail);
+        merged.set(bytes.subarray(offset, offset + appended), tail.byteLength);
+        queue[queue.length - 1] = merged;
+        offset += appended;
+        continue;
+      }
+      const chunk = bytes.slice(offset, offset + SPEECH_STREAM_MAX_CHUNK_BYTES);
+      queue.push(chunk);
+      offset += chunk.byteLength;
+    }
+    try {
+      pump();
+    } catch {
+      fail(translatableError(msg("Could not send microphone audio.")));
+    }
+  };
   return {
     feed: (pcm: Float32Array) => {
-      if (closed || finishing) return;
-      const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-      let offset = 0;
-      while (offset < bytes.length) {
-        const tail = queue.at(-1);
-        const available = tail ? SPEECH_STREAM_MAX_CHUNK_BYTES - tail.byteLength : 0;
-        if (tail && available > 0) {
-          const appended = Math.min(available, bytes.length - offset);
-          const merged = new Uint8Array(tail.byteLength + appended);
-          merged.set(tail);
-          merged.set(bytes.subarray(offset, offset + appended), tail.byteLength);
-          queue[queue.length - 1] = merged;
-          offset += appended;
-          continue;
-        }
-        const chunk = bytes.slice(offset, offset + SPEECH_STREAM_MAX_CHUNK_BYTES);
-        queue.push(chunk);
-        offset += chunk.byteLength;
-      }
-      try {
-        pump();
-      } catch {
-        fail(translatableError(msg("Could not send microphone audio.")));
-      }
+      feedBytes(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
     },
+    feedBytes,
     finish: () => {
       finishing = true;
       try {

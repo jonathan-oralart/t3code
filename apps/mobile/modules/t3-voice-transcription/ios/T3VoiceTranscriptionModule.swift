@@ -1,10 +1,15 @@
+import AVFoundation
 import AudioToolbox
 import ExpoModulesCore
 import Foundation
 
 public class T3VoiceTranscriptionModule: Module {
+  private let liveCapture = LivePcmCapture()
+
   public func definition() -> ModuleDefinition {
     Name("T3VoiceTranscription")
+
+    Events("onPcmChunk")
 
     Function("isAppleSpeechAvailable") {
       if #available(iOS 26, *) { return AppleSpeechEngine.isAvailable }
@@ -23,6 +28,24 @@ public class T3VoiceTranscriptionModule: Module {
     AsyncFunction("transcribeWithAppleSpeech") { (uri: URL, locale: String) async throws -> String in
       guard #available(iOS 26, *) else { throw CocoaError(.featureUnsupported) }
       return try await AppleSpeechEngine.transcribe(locale, file: uri)
+    }
+
+    AsyncFunction("startPcmStream") { () throws in
+      try self.liveCapture.start { [weak self] chunk in
+        self?.sendEvent("onPcmChunk", ["pcm": chunk])
+      }
+    }
+
+    AsyncFunction("stopPcmStream") { () in
+      self.liveCapture.stop(flush: true)
+    }
+
+    Function("cancelPcmStream") {
+      self.liveCapture.stop(flush: false)
+    }
+
+    Function("getPcmStreamStatus") { () -> [String: Any] in
+      return self.liveCapture.status()
     }
 
     AsyncFunction("decodeRecording") { (uri: URL) throws -> Data in
@@ -53,6 +76,152 @@ public class T3VoiceTranscriptionModule: Module {
       }
       guard !pcm.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
       return pcm
+    }
+  }
+}
+
+private final class LivePcmCapture {
+  private let lock = NSLock()
+  private var engine: AVAudioEngine?
+  private var onChunk: ((Data) -> Void)?
+  private var pending = Data()
+  private var startedAt: Date?
+  private var isRecording = false
+  private var meteringDb: Double = -160.0
+  // 200 ms of 16 kHz mono Int16 PCM = 3,200 samples = 6,400 bytes per WS frame.
+  private let flushThresholdBytes = 6_400
+
+  func start(onChunk: @escaping (Data) -> Void) throws {
+    stop(flush: false)
+    let engine = AVAudioEngine()
+    let inputNode = engine.inputNode
+    let inputFormat = inputNode.outputFormat(forBus: 0)
+    guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+      throw NSError(
+        domain: "T3VoiceTranscription",
+        code: -1,
+        userInfo: [NSLocalizedDescriptionKey: "Audio input format is unavailable."],
+      )
+    }
+    guard
+      let targetFormat = AVAudioFormat(
+        commonFormat: .pcmFormatInt16,
+        sampleRate: 16_000,
+        channels: 1,
+        interleaved: true,
+      ),
+      let converter = AVAudioConverter(from: inputFormat, to: targetFormat)
+    else {
+      throw NSError(
+        domain: "T3VoiceTranscription",
+        code: -2,
+        userInfo: [NSLocalizedDescriptionKey: "Could not create 16 kHz PCM converter."],
+      )
+    }
+
+    lock.lock()
+    self.engine = engine
+    self.onChunk = onChunk
+    self.pending = Data()
+    self.startedAt = Date()
+    self.isRecording = true
+    self.meteringDb = -160.0
+    lock.unlock()
+
+    let tapFrames = AVAudioFrameCount(max(512, Int(inputFormat.sampleRate * 0.05)))
+    inputNode.installTap(onBus: 0, bufferSize: tapFrames, format: inputFormat) { [weak self] buffer, _ in
+      self?.handleBuffer(buffer, converter: converter, targetFormat: targetFormat)
+    }
+    engine.prepare()
+    try engine.start()
+  }
+
+  func stop(flush: Bool) {
+    lock.lock()
+    let currentEngine = self.engine
+    let callback = self.onChunk
+    let remainder = flush ? self.pending : Data()
+    self.engine = nil
+    self.onChunk = nil
+    self.pending = Data()
+    self.isRecording = false
+    self.startedAt = nil
+    self.meteringDb = -160.0
+    lock.unlock()
+
+    currentEngine?.inputNode.removeTap(onBus: 0)
+    currentEngine?.stop()
+
+    if flush, !remainder.isEmpty {
+      callback?(remainder)
+    }
+  }
+
+  func status() -> [String: Any] {
+    lock.lock()
+    let recording = isRecording
+    let durationMs = startedAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
+    let db = meteringDb
+    lock.unlock()
+    return [
+      "isRecording": recording,
+      "durationMillis": durationMs,
+      "metering": db,
+    ]
+  }
+
+  private func handleBuffer(
+    _ buffer: AVAudioPCMBuffer,
+    converter: AVAudioConverter,
+    targetFormat: AVAudioFormat,
+  ) {
+    let ratio = targetFormat.sampleRate / buffer.format.sampleRate
+    let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 16
+    guard let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else {
+      return
+    }
+    var supplied = false
+    var error: NSError?
+    let status = converter.convert(to: converted, error: &error) { _, outStatus in
+      if supplied {
+        outStatus.pointee = .noDataNow
+        return nil
+      }
+      supplied = true
+      outStatus.pointee = .haveData
+      return buffer
+    }
+    guard status != .error, error == nil, converted.frameLength > 0,
+      let channelData = converted.int16ChannelData
+    else { return }
+
+    let sampleCount = Int(converted.frameLength)
+    let ptr = channelData.pointee
+    var sumSquares: Double = 0
+    for index in 0..<sampleCount {
+      let normalized = Double(ptr[index]) / 32768.0
+      sumSquares += normalized * normalized
+    }
+    let rms = sqrt(sumSquares / Double(max(1, sampleCount)))
+    let db = rms > 1e-8 ? max(-160.0, 20.0 * log10(rms)) : -160.0
+    let chunk = Data(bytes: ptr, count: sampleCount * MemoryLayout<Int16>.size)
+
+    var toEmit: Data?
+    var callback: ((Data) -> Void)?
+    lock.lock()
+    if isRecording {
+      meteringDb = db
+      pending.append(chunk)
+      if pending.count >= flushThresholdBytes {
+        toEmit = pending
+        pending = Data()
+        callback = onChunk
+      }
+    }
+    lock.unlock()
+
+    if let toEmit {
+      callback?(toEmit)
     }
   }
 }

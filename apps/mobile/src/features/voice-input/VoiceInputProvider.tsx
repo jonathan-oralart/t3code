@@ -24,10 +24,11 @@ import {
   type VoiceTranscriber,
 } from "@t3tools/client-runtime/voice-input";
 import { createLazyVoiceRecorder } from "./lazyVoiceRecorder";
+import { createIosPcmStreamRecorder, getNativePcmStreamModule } from "./iosPcmStreamRecorder";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 import { VoiceInputSession } from "./voiceInputSession";
 import { createVoiceRecordingPermission } from "./voiceRecordingPermission";
-import { voiceRouteAtom } from "./voiceDestination";
+import { voiceRouteAtom, voiceRouteIsStreamingAtom } from "./voiceDestination";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import {
   acquireAudioSession,
@@ -91,11 +92,19 @@ export const voiceInputAtom = Atom.make((get) => {
     void session.controller.appMovedToBackground();
   });
   const recorder = createLazyVoiceRecorder({
-    getDestination: () => (registry.get(voiceRouteAtom) === null ? "local" : "environment"),
-    create: (destination) =>
-      destination === "local"
+    getDestination: () => {
+      if (registry.get(voiceRouteAtom) === null) return "local";
+      return registry.get(voiceRouteIsStreamingAtom) ? "stream" : "environment";
+    },
+    create: (destination) => {
+      if (destination === "stream") {
+        const nativeStream = getNativePcmStreamModule();
+        if (nativeStream) return createIosPcmStreamRecorder(nativeStream);
+      }
+      return destination === "local"
         ? createVoiceRecorder(VOICE_RECORDING_OPTIONS)
-        : new AudioModule.AudioRecorder(VOICE_RECORDING_OPTIONS),
+        : new AudioModule.AudioRecorder(VOICE_RECORDING_OPTIONS);
+    },
     onStatus: (status: RecordingStatus) => {
       session.controller.handleRecorderStatus({
         isFinished: status.isFinished,
