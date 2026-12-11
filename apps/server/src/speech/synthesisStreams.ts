@@ -308,7 +308,12 @@ const make = Effect.gen(function* () {
                   ? Deferred.failCause(first, exit.cause)
                   : job.chunks.length
                     ? Effect.void
-                    : Effect.logWarning("Speech synthesis produced no audio.", { provider }).pipe(
+                    : Effect.sync(() => {
+                        job.failed = true;
+                      }).pipe(
+                        Effect.andThen(
+                          Effect.logWarning("Speech synthesis produced no audio.", { provider }),
+                        ),
                         Effect.andThen(
                           Deferred.fail(
                             first,
@@ -325,7 +330,11 @@ const make = Effect.gen(function* () {
       Effect.forkIn(scope),
     );
     const synthesis = job.fiber;
-    yield* Deferred.await(first).pipe(Effect.onInterrupt(() => Fiber.interrupt(synthesis)));
+    // Gemini TTS takes ~0.9s before its first audio chunk; return the token immediately when
+    // starting from the beginning so iOS AVPlayer can connect while synthesis is in flight.
+    if (provider !== "google" || lead) {
+      yield* Deferred.await(first).pipe(Effect.onInterrupt(() => Fiber.interrupt(synthesis)));
+    }
     const token = yield* random.uuidV4();
     jobs.set(token, job);
     yield* expireWhenIdle(token, job).pipe(Effect.forkIn(scope));

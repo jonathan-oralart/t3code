@@ -4,7 +4,12 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import { EnvironmentId, NonNegativeInt } from "./baseSchemas.ts";
 import { CloudSpeechProvider } from "./speech.ts";
 /** Hosted read-aloud APIs. OpenAI is left out: its speech models shut down on 6 January 2027. */
-export const CloudSpeechSynthesisProvider = Schema.Literals(["xai", "openrouter", "elevenlabs"]);
+export const CloudSpeechSynthesisProvider = Schema.Literals([
+  "xai",
+  "openrouter",
+  "elevenlabs",
+  "google",
+]);
 export type CloudSpeechSynthesisProvider = typeof CloudSpeechSynthesisProvider.Type;
 /** `local` runs a downloaded model on the selected environment; the rest are hosted APIs. */
 export const SpeechSynthesisProvider = Schema.Union([
@@ -19,6 +24,7 @@ export const READ_ALOUD_LABELS = {
   xai: "Grok TTS",
   openrouter: "OpenRouter",
   elevenlabs: "ElevenLabs",
+  google: "Gemini TTS",
 } as const;
 
 export const ReadAloudSettings = Schema.Struct({
@@ -31,9 +37,10 @@ export const ReadAloudSettings = Schema.Struct({
     "xai",
     "openrouter",
     "elevenlabs",
+    "google",
   ]).pipe(
     Schema.decodeTo(
-      Schema.Literals(["off", "system", "local", "xai", "openrouter", "elevenlabs"]),
+      Schema.Literals(["off", "system", "local", "xai", "openrouter", "elevenlabs", "google"]),
       SchemaTransformation.transform({
         decode: (value) => (value === "chatgpt" || value === "openai" ? ("off" as const) : value),
         encode: (value) => value,

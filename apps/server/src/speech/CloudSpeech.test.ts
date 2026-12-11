@@ -67,6 +67,7 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
         xai: provider !== "elevenlabs",
         openrouter: false,
         elevenlabs: provider === "elevenlabs",
+        google: false,
       });
       yield* Effect.flip(transcribe(new Uint8Array(3)));
       expect(upstream).not.toHaveBeenCalled();
@@ -279,5 +280,130 @@ it.effect("uploads to OpenRouter only for a listed exact model, as zero-retentio
     const wav = Buffer.from(body.input_audio.data, "base64");
     expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
     expect(wav.readInt16LE(46)).toBe(16384);
+  }),
+);
+
+it.effect("discovers Gemini TTS models and streams SSE PCM audio as MP3", () =>
+  Effect.gen(function* () {
+    const pcm = Buffer.alloc(4800);
+    const sse = `data: ${JSON.stringify({
+      candidates: [
+        {
+          content: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: "audio/L16;codec=pcm;rate=24000",
+                  data: pcm.toString("base64"),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    })}\n\n`;
+    const upstream = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).includes("/v1beta/models?pageSize=1000")) {
+        return Response.json({
+          models: [
+            {
+              name: "models/gemini-2.5-flash-preview-tts",
+              displayName: "Gemini 2.5 Flash TTS",
+              supportedGenerationMethods: ["generateContent"],
+            },
+            {
+              name: "models/gemini-2.5-pro-preview-tts",
+              displayName: "Gemini 2.5 Pro TTS",
+              supportedGenerationMethods: ["generateContent"],
+            },
+            {
+              name: "models/gemini-2.5-flash",
+              displayName: "Gemini 2.5 Flash",
+              supportedGenerationMethods: ["generateContent"],
+            },
+          ],
+        });
+      }
+      return new Response(sse, { headers: { "content-type": "text/event-stream" } });
+    });
+    const service = yield* CloudSpeech.CloudSpeech.pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(NodeServices.layer),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+          Layer.provide(
+            Layer.mock(SecretResolver.SecretResolver)({
+              read: () => Effect.succeed([]),
+              label: () => Effect.succeed("Work"),
+              invalidate: () => Effect.void,
+            }),
+          ),
+        ),
+      ),
+    );
+    yield* service.setKey("google", Redacted.make("AIza-test-key"));
+    const catalog = yield* service
+      .synthesisModels("google")
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+    expect(catalog.defaultModel).toBe("gemini-2.5-flash-preview-tts");
+    expect(catalog.models).toEqual([
+      {
+        id: "gemini-2.5-flash-preview-tts",
+        name: "Gemini 2.5 Flash TTS",
+        voices: ["Umbriel", "Laomedeia", "Kore", "Autonoe", "Alnilam"],
+      },
+      {
+        id: "gemini-2.5-pro-preview-tts",
+        name: "Gemini 2.5 Pro TTS",
+        voices: ["Umbriel", "Laomedeia", "Kore", "Autonoe", "Alnilam"],
+      },
+    ]);
+    const parts = yield* service
+      .stream("google", {
+        text: "Hello from Gemini.",
+        model: "gemini-2.5-flash-preview-tts",
+        voice: "Kore",
+        speed: 1,
+        language: "auto",
+      })
+      .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+    const mp3Bytes = parts
+      .filter((part): part is Uint8Array => part instanceof Uint8Array)
+      .reduce((total, chunk) => total + chunk.byteLength, 0);
+    expect(mp3Bytes).toBeGreaterThan(0);
+    const [ttsUrl, ttsInit] = upstream.mock.calls[1]!;
+    expect(String(ttsUrl)).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:streamGenerateContent?alt=sse",
+    );
+    expect(new Headers(ttsInit?.headers).get("x-goog-api-key")).toBe("AIza-test-key");
+    const payload = JSON.parse(yield* Effect.promise(() => new Response(ttsInit?.body).text()));
+    expect(payload).toMatchObject({
+      contents: [{ role: "user", parts: [{ text: "Hello from Gemini." }] }],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: "Kore",
+            },
+          },
+        },
+      },
+    });
+    expect(catalog.speedAppliedByProvider).toBe(true);
+    const fastParts = yield* service
+      .stream("google", {
+        text: "Hello from Gemini.",
+        model: "gemini-2.5-flash-preview-tts",
+        voice: "Kore",
+        speed: 1.5,
+        language: "auto",
+      })
+      .pipe(Stream.runCollect, Effect.provideService(FetchHttpClient.Fetch, upstream));
+    const fastMp3Bytes = fastParts
+      .filter((part): part is Uint8Array => part instanceof Uint8Array)
+      .reduce((total, chunk) => total + chunk.byteLength, 0);
+    expect(fastMp3Bytes).toBeGreaterThan(0);
   }),
 );

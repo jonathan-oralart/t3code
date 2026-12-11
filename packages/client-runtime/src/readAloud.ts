@@ -265,8 +265,14 @@ export function createEnvironmentReadAloud(options: {
   readonly connection: (environmentId: EnvironmentId) => PreparedConnection | null;
   readonly run: RunEnvironmentSpeech;
 }) {
-  // A reply read in chunks asks for the catalog once, keyed by the reading's signal.
+  // A reply read in chunks asks for the catalog once, keyed by the reading's signal;
+  // successful catalogs are also cached per environment + provider so repeated plays skip /models.
+  const CATALOG_CACHE_TTL_MS = 5 * 60_000;
   const catalogs = new WeakMap<AbortSignal, Promise<SpeechSynthesisCatalog>>();
+  const catalogCache = new Map<
+    string,
+    { readonly expiresAt: number; readonly catalog: SpeechSynthesisCatalog }
+  >();
   const connected = (environmentId: EnvironmentId | null) => {
     const prepared = environmentId ? options.connection(environmentId) : null;
     if (!prepared)
@@ -290,12 +296,28 @@ export function createEnvironmentReadAloud(options: {
       if (provider === "off") throw new Error("Enable read aloud in Settings → Voice.");
       if (provider === "system") throw new Error("System voices are read on this device.");
       const prepared = connected(settings.environmentId);
-      let pending = catalogs.get(signal);
-      if (!pending) {
-        pending = options.run(getSpeechSynthesisModels(prepared, provider), signal);
-        catalogs.set(signal, pending);
+      const cacheKey = `${settings.environmentId ?? ""}:${provider}`;
+      const cached = catalogCache.get(cacheKey);
+      let catalog: SpeechSynthesisCatalog;
+      // @effect-diagnostics-next-line globalDate:off - Runs outside an Effect runtime.
+      if (cached && Date.now() < cached.expiresAt) {
+        catalog = cached.catalog;
+      } else {
+        let pending = catalogs.get(signal);
+        if (!pending) {
+          pending = options.run(getSpeechSynthesisModels(prepared, provider), signal);
+          catalogs.set(signal, pending);
+        }
+        catalog = await pending;
+        signal.throwIfAborted();
+        if (!catalog.error) {
+          catalogCache.set(cacheKey, {
+            // @effect-diagnostics-next-line globalDate:off - Runs outside an Effect runtime.
+            expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+            catalog,
+          });
+        }
       }
-      const catalog = await pending;
       signal.throwIfAborted();
       if (catalog.error) throw new Error(catalog.error);
       const model = settings.model || catalog.defaultModel;

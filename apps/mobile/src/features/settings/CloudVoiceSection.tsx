@@ -240,51 +240,56 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
           <ListSection
             footer={gt`Audio is sent through ${{ environment: environment.label }} using its API key.`}
           >
-            {CloudSpeechProvider.literals.map((provider, index) => {
-              const label = CLOUD_SPEECH_LABELS[provider];
-              const routed = provider === "openrouter";
-              const key = saved[provider];
-              const isActive = active?.provider === provider;
-              return (
-                <ListChoiceRow
-                  key={provider}
-                  label={label}
-                  leading={
-                    <ProviderIcon provider={provider === "openai" ? "codex" : provider} size={20} />
-                  }
-                  selected={isActive}
-                  separated={index > 0}
-                  disabled={key === undefined || (!key && !canManage) || saving}
-                  description={
-                    key === undefined
-                      ? gt`Update the environment to use this provider`
-                      : isActive && key && canManage
-                        ? gt`Tap to manage key`
-                        : key
-                          ? gt`API key saved`
-                          : canManage
-                            ? gt`Add an API key to use this provider`
-                            : gt`Ask an environment administrator to add an API key`
-                  }
-                  onPress={() => {
-                    if (!key) return edit(provider, true);
-                    if (isActive) {
-                      if (canManage) edit(provider, false);
-                      return;
+            {CloudSpeechProvider.literals
+              .filter((provider) => provider !== "google")
+              .map((provider, index) => {
+                const label = CLOUD_SPEECH_LABELS[provider];
+                const routed = provider === "openrouter";
+                const key = saved[provider];
+                const isActive = active?.provider === provider;
+                return (
+                  <ListChoiceRow
+                    key={provider}
+                    label={label}
+                    leading={
+                      <ProviderIcon
+                        provider={provider === "openai" ? "codex" : provider}
+                        size={20}
+                      />
                     }
-                    Dialog.confirm({
-                      title: gt`Use ${{ provider: label }} for dictation?`,
-                      message: gt`${{ disclosure: cloudSpeechDisclosure(provider, environment.label, messages) }} Select This device to stop sharing.`,
-                      confirmText: gt`Use ${{ provider: label }}`,
-                      onConfirm: () =>
-                        enable(
-                          pendingCloudVoiceChoice(id, provider, routed ? routedModel : undefined),
-                        ),
-                    });
-                  }}
-                />
-              );
-            })}
+                    selected={isActive}
+                    separated={index > 0}
+                    disabled={key === undefined || (!key && !canManage) || saving}
+                    description={
+                      key === undefined
+                        ? gt`Update the environment to use this provider`
+                        : isActive && key && canManage
+                          ? gt`Tap to manage key`
+                          : key
+                            ? gt`API key saved`
+                            : canManage
+                              ? gt`Add an API key to use this provider`
+                              : gt`Ask an environment administrator to add an API key`
+                    }
+                    onPress={() => {
+                      if (!key) return edit(provider, true);
+                      if (isActive) {
+                        if (canManage) edit(provider, false);
+                        return;
+                      }
+                      Dialog.confirm({
+                        title: gt`Use ${{ provider: label }} for dictation?`,
+                        message: gt`${{ disclosure: cloudSpeechDisclosure(provider, environment.label, messages) }} Select This device to stop sharing.`,
+                        confirmText: gt`Use ${{ provider: label }}`,
+                        onConfirm: () =>
+                          enable(
+                            pendingCloudVoiceChoice(id, provider, routed ? routedModel : undefined),
+                          ),
+                      });
+                    }}
+                  />
+                );
+              })}
           </ListSection>
           {active?.provider === "openrouter" &&
             (catalog ? (
