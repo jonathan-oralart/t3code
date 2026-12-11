@@ -195,7 +195,61 @@ const ELEVENLABS_DEFAULT_MODEL = "eleven_multilingual_v2";
 // George, a premade voice every account has, as in ElevenLabs' own examples.
 const ELEVENLABS_DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb";
 const GOOGLE_API = "https://generativelanguage.googleapis.com";
+const VERTEX_GLOBAL_API = "https://aiplatform.googleapis.com";
+const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_TTS_RATE = 24_000;
+
+const decodeGoogleOAuthToken = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      access_token: Schema.String,
+      expires_in: Schema.optionalKey(Schema.Number),
+    }),
+  ),
+);
+
+type GoogleAdcFile = {
+  readonly type?: string;
+  readonly client_id?: string;
+  readonly client_secret?: string;
+  readonly refresh_token?: string;
+  readonly quota_project_id?: string;
+};
+
+function readGoogleAdc(): {
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly refreshToken: string;
+  readonly project: string;
+} | null {
+  if (process.env.VITEST || process.env.NODE_ENV === "test") return null;
+  const home = process.env.HOME;
+  if (!home) return null;
+  const adcPath =
+    process.env.GOOGLE_APPLICATION_CREDENTIALS ||
+    `${home}/.config/gcloud/application_default_credentials.json`;
+  try {
+    if (!NodeFS.existsSync(adcPath)) return null;
+    const parsed = JSON.parse(NodeFS.readFileSync(adcPath, "utf8")) as GoogleAdcFile;
+    if (
+      parsed.type !== "authorized_user" ||
+      !parsed.client_id ||
+      !parsed.client_secret ||
+      !parsed.refresh_token ||
+      !parsed.quota_project_id
+    ) {
+      return null;
+    }
+    return {
+      clientId: parsed.client_id,
+      clientSecret: parsed.client_secret,
+      refreshToken: parsed.refresh_token,
+      project: parsed.quota_project_id,
+    };
+  } catch {
+    return null;
+  }
+}
 const GOOGLE_TTS_VOICES = ["Umbriel", "Laomedeia", "Kore", "Autonoe", "Alnilam"] as const;
 const GOOGLE_DEFAULT_MODEL = "gemini-2.5-flash-preview-tts";
 const GOOGLE_FALLBACK_MODELS = [
@@ -765,6 +819,46 @@ export const layer = Layer.effect(
       }
       return value;
     });
+    // Cache Vertex AI OAuth2 access tokens in memory (~55 min) so synthesis avoids AI Studio's
+    // 100 req/day per-model cap without spawning `gcloud` on every request.
+    let vertexTokenCache: {
+      readonly accessToken: string;
+      readonly project: string;
+      readonly expiresAt: number;
+    } | null = null;
+    const resolveVertexAuth = Effect.fnUntraced(
+      function* () {
+        const now = yield* Clock.currentTimeMillis;
+        if (vertexTokenCache && now < vertexTokenCache.expiresAt) return vertexTokenCache;
+        const adc = readGoogleAdc();
+        if (!adc) return null;
+        const body = new URLSearchParams({
+          client_id: adc.clientId,
+          client_secret: adc.clientSecret,
+          refresh_token: adc.refreshToken,
+          grant_type: "refresh_token",
+        }).toString();
+        const response = yield* execute(
+          HttpClientRequest.post(GOOGLE_OAUTH_TOKEN_URL).pipe(
+            HttpClientRequest.bodyText(body, "application/x-www-form-urlencoded"),
+          ),
+        );
+        if (response.status !== 200) return null;
+        const payload = new TextDecoder().decode(
+          yield* readSynthesisBody(response, "google", 64 * 1024),
+        );
+        const { access_token, expires_in = 3600 } = yield* decodeGoogleOAuthToken(payload);
+        const refreshedAt = yield* Clock.currentTimeMillis;
+        const next = {
+          accessToken: access_token,
+          project: adc.project,
+          expiresAt: refreshedAt + Math.max(60, expires_in - 300) * 1000,
+        };
+        vertexTokenCache = next;
+        return next;
+      },
+      (effect) => effect.pipe(Effect.catch(() => Effect.succeed(null))),
+    );
     const synthesisBackends = {
       xai: {
         catalog: {
@@ -882,28 +976,37 @@ export const layer = Layer.effect(
           speedAppliedByProvider: true,
         },
         models: googleSpeechModels,
-        request: (input) =>
-          Effect.succeed(
-            HttpClientRequest.post(
-              `${GOOGLE_API}/v1beta/models/${encodeURIComponent(
-                input.model || GOOGLE_DEFAULT_MODEL,
-              )}:streamGenerateContent?alt=sse`,
-            ).pipe(
-              HttpClientRequest.bodyJsonUnsafe({
-                contents: [{ role: "user", parts: [{ text: input.text }] }],
-                generationConfig: {
-                  responseModalities: ["AUDIO"],
-                  speechConfig: {
-                    voiceConfig: {
-                      prebuiltVoiceConfig: {
-                        voiceName: input.voice || GOOGLE_TTS_VOICES[0],
-                      },
-                    },
+        request: Effect.fnUntraced(function* (input: SpeechSynthesisRequest) {
+          const model = encodeURIComponent(input.model || GOOGLE_DEFAULT_MODEL);
+          const payload = {
+            contents: [{ role: "user", parts: [{ text: input.text }] }],
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName: input.voice || GOOGLE_TTS_VOICES[0],
                   },
                 },
-              }),
-            ),
-          ),
+              },
+            },
+          };
+          const vertex = yield* resolveVertexAuth();
+          if (vertex) {
+            return HttpClientRequest.post(
+              `${VERTEX_GLOBAL_API}/v1/projects/${encodeURIComponent(
+                vertex.project,
+              )}/locations/global/publishers/google/models/${model}:streamGenerateContent?alt=sse`,
+            ).pipe(
+              HttpClientRequest.bearerToken(Redacted.make(vertex.accessToken)),
+              HttpClientRequest.setHeader("x-goog-user-project", vertex.project),
+              HttpClientRequest.bodyJsonUnsafe(payload),
+            );
+          }
+          return HttpClientRequest.post(
+            `${GOOGLE_API}/v1beta/models/${model}:streamGenerateContent?alt=sse`,
+          ).pipe(HttpClientRequest.bodyJsonUnsafe(payload));
+        }),
         pcmFormat: () => ({ rate: GOOGLE_TTS_RATE, channels: 1 }),
         pcmStream: (response, input) =>
           timeStretchPcm(
@@ -973,9 +1076,11 @@ export const layer = Layer.effect(
         const current = (yield* credentials)[provider];
         if (!current || !source || !sameCredential(source, current))
           return yield* new SpeechSynthesisError({ provider, reason: "key-changed" });
-        const response = yield* execute(synthesisRequest.pipe(authorize(provider, key))).pipe(
-          Effect.mapError(unavailable),
-        );
+        const authorizedRequest =
+          provider === "google" && synthesisRequest.headers.authorization
+            ? synthesisRequest
+            : synthesisRequest.pipe(authorize(provider, key));
+        const response = yield* execute(authorizedRequest).pipe(Effect.mapError(unavailable));
         if (response.status < 200 || response.status >= 300)
           return yield* new SpeechSynthesisError({
             provider,
