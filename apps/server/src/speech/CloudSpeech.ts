@@ -857,7 +857,7 @@ export const layer = Layer.effect(
         vertexTokenCache = next;
         return next;
       },
-      (effect) => effect.pipe(Effect.catch(() => Effect.succeed(null))),
+      (effect) => effect.pipe(Effect.orElseSucceed(() => null)),
     );
     const synthesisBackends = {
       xai: {
@@ -1040,8 +1040,8 @@ export const layer = Layer.effect(
     } satisfies Record<CloudSpeechSynthesisProvider, SynthesisBackend>;
     const synthesisModels = Effect.fn("CloudSpeech.synthesisCatalog")(function* (
       provider: CloudSpeechSynthesisProvider,
-    ) {
-      const backend = synthesisBackends[provider];
+    ): Effect.fn.Return<SpeechSynthesisCatalog, SpeechSynthesisError | ServerSettingsError> {
+      const backend: SynthesisBackend = synthesisBackends[provider];
       return yield* backend.models.pipe(
         Effect.map(({ models }) => ({
           ...backend.catalog,
@@ -1313,7 +1313,7 @@ export const layer = Layer.effect(
           !entry.failure,
         );
       },
-      (effect) => effect.pipe(Effect.catch(() => Effect.succeed(false))),
+      (effect) => effect.pipe(Effect.orElseSucceed(() => false)),
     );
     const prewarm = Effect.fn("CloudSpeech.prewarm")(function* (
       provider: CloudSpeechSynthesisProvider,
@@ -1333,7 +1333,7 @@ export const layer = Layer.effect(
       }).pipe(
         Effect.flatMap(Stream.runDrain),
         Effect.as(true),
-        Effect.catch(() => Effect.succeed(false)),
+        Effect.orElseSucceed(() => false),
       );
     });
     // Pieces play back to back as one stream; each is requested once the last one ends. A piece's
