@@ -135,8 +135,10 @@ export function getDesktopUpdateButtonTooltip(
   }
   if (state.status === "available") {
     return state.availableVersion === null
-      ? resolve(msg("Update available ready to download"))
-      : resolve(msg`Update ${{ version: state.availableVersion }} ready to download`);
+      ? resolve(msg("Update available. Click to update and restart."))
+      : resolve(
+          msg`Update ${{ version: state.availableVersion }} available. Click to update and restart.`,
+        );
   }
   if (state.status === "downloading") {
     return typeof state.downloadPercent === "number"
@@ -198,28 +200,10 @@ export function getDesktopUpdateCardTitle(
     state.errorContext === null &&
     state.notAppliedVersion !== getDesktopUpdateDownloadedVersion(state)
   ) {
-    if (state.status === "available") return resolve(msg("Update ready to download"));
+    if (state.status === "available") return resolve(msg("Update available"));
     if (state.status === "downloaded") return resolve(msg("Update ready to install"));
   }
   return getDesktopUpdateButtonTooltip(state, resolve);
-}
-
-export function getDesktopUpdateInstallConfirmationMessage(
-  state: Pick<DesktopUpdateState, "availableVersion" | "downloadedVersion">,
-  resolve: MessageResolver = m,
-): string {
-  const version = state.downloadedVersion ?? state.availableVersion;
-  return version
-    ? resolve(
-        msg`Install update ${{ version }} and restart T3 Code?
-
-Any running tasks will be interrupted. Make sure you're ready before continuing.`,
-      )
-    : resolve(
-        msg(
-          "Install update and restart T3 Code?\n\nAny running tasks will be interrupted. Make sure you're ready before continuing.",
-        ),
-      );
 }
 
 export function getDesktopUpdateActionError(result: DesktopUpdateActionResult): string | null {
@@ -227,6 +211,38 @@ export function getDesktopUpdateActionError(result: DesktopUpdateActionResult): 
   if (typeof result.state.message !== "string") return null;
   const message = result.state.message.trim();
   return message.length > 0 ? message : null;
+}
+
+/**
+ * downloadUpdate() can resolve just before the updater's update-downloaded event updates state;
+ * wait for the downloaded status before triggering installUpdate().
+ */
+export async function waitForDesktopUpdateDownloaded(
+  bridge: Pick<DesktopBridge, "getUpdateState" | "onUpdateState">,
+  initialState: DesktopUpdateState,
+): Promise<DesktopUpdateState> {
+  if (initialState.status === "downloaded") return initialState;
+  const isTerminal = (state: DesktopUpdateState) =>
+    state.status === "downloaded" || state.status === "error" || state.status === "idle";
+  return new Promise<DesktopUpdateState>((resolve) => {
+    let settled = false;
+    const finish = (state: DesktopUpdateState) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(state);
+    };
+    const unsubscribe = bridge.onUpdateState((state) => {
+      if (isTerminal(state)) finish(state);
+    });
+    const timer = setTimeout(() => {
+      void bridge.getUpdateState().then(finish, () => finish(initialState));
+    }, 5_000);
+    void bridge.getUpdateState().then((state) => {
+      if (isTerminal(state)) finish(state);
+    });
+  });
 }
 
 /**

@@ -8682,8 +8682,8 @@
     ["version"],
     " fehlgeschlagen. Klicke, um es erneut zu versuchen."
   ],
-  "2e6c772c4d4be938": "Update verfügbar und bereit zum Download",
-  "0e1c64e5095b181a": ["Update ", ["version"], " bereit zum Download"],
+  "f783b4c778e6a24d": "Update available. Click to update and restart.",
+  "22dc8e53cdc0ff07": ["Update ", ["version"], " available. Click to update and restart."],
   "c45575c537bfaa12": ["Update wird heruntergeladen (", ["percent"], " %)"],
   "2a93fc6963cb16d8": "Update wird heruntergeladen",
   "0290bf8141e1211f": [
@@ -8706,14 +8706,8 @@
     "-Releases. Prüfe den Update-Kanal in den Einstellungen, um den Wechsel abzuschließen."
   ],
   "da7dbb06eb0521bc": "Auf dem neuesten Stand",
-  "1d45e88138b4a837": "Update bereit zum Herunterladen",
+  "bc180ba81f137d59": "Update verfügbar",
   "f44a122983fb1952": "Update bereit zum Installieren",
-  "3ac5c5f3a546423a": [
-    "Update ",
-    ["version"],
-    " installieren und T3 Code neu starten?\n\nLaufende Aufgaben werden unterbrochen. Stelle sicher, dass du bereit bist, bevor du fortfährst."
-  ],
-  "3675d866837f3ca0": "Update installieren und T3 Code neu starten?\n\nLaufende Aufgaben werden unterbrochen. Stelle sicher, dass du bereit bist, bevor du fortfährst.",
   "592fa6b64e637926": "Automatische Updates sind in diesem Build nicht verfügbar.",
   "21f3082feec7a4a3": "Updates nicht verfügbar",
   "785d723afe13e35d": "Nach Updates suchen",
@@ -16764,7 +16758,6 @@
   "7435b85fbb6eabfe": ["Update ", ["version"], " wird heruntergeladen"],
   "ebe3d7c09c1fc470": ["Update ", ["version"], " heruntergeladen"],
   "44493efcb69fb407": ["Update ", ["version"], " verfügbar"],
-  "bc180ba81f137d59": "Update verfügbar",
   "9cbd84a5ede57a8d": "SSH-Host oder Alias ist erforderlich.",
   "f3e39020b6a86231": "Der SSH-Port muss zwischen 1 und 65535 liegen.",
   "55db22de95835682": "Gib einen Backend-Host ein.",
@@ -19500,13 +19493,10 @@
   "f3941fb9826ff5bc": "Status und Nachrichten",
   "a6256e93c82bea1a": "Alles",
   "44f0287ad13c4ac1": "Nie",
-  "2fcaef7c15ea7ab2": "Update konnte nicht bestätigt werden",
-  "a03f1edc7c67a30c": "Bestätigung des Updates fehlgeschlagen.",
-  "d37284be709c98cf": "Update konnte nicht installiert werden",
-  "922783a6b2755f58": "Installation fehlgeschlagen.",
   "3ef224a6d1edb064": "Es konnte nicht nach Updates gesucht werden",
   "3bd99f4244a51051": "Suche nach Updates fehlgeschlagen.",
-  "a2574f8f3909bcee": "Herunterladen",
+  "029a2d1205fa681d": "Update & Restart",
+  "1bf0e0355cc56183": "Restart to Update",
   "4785cb44c3a35f8c": "Aktuell",
   "93a0de7f3ff8287b": "Nach Updates suchen",
   "68898ceffcc969e0": "Update verfügbar.",
@@ -21226,6 +21216,7 @@
   ],
   "6809d46f90948c8f": "Versionen werden geprüft…",
   "9009d3dd5fa62bb6": ["Wechsel zu ", ["label"], " nicht möglich"],
+  "d37284be709c98cf": "Update konnte nicht installiert werden",
   "c92ee2b4eb62994b": ["Diese App hat nichts heruntergeladen, weder ", ["version"], " noch neuer."],
   "f33eefd0ed491c5f": [
     "Diese App hat ",

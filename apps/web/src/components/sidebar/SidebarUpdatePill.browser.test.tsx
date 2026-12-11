@@ -157,3 +157,74 @@ describe("SidebarUpdatePill update everything", () => {
     expect(checkForUpdate).not.toHaveBeenCalled();
   });
 });
+
+describe("SidebarUpdatePill one-click desktop updates", () => {
+  it("downloads and immediately installs an available update in one click", async () => {
+    const available = nightlyUpdate([]);
+    const downloaded: DesktopUpdateState = {
+      ...available,
+      status: "downloaded",
+      downloadedVersion: available.availableVersion,
+    };
+    const downloadUpdate = vi.fn(async () => ({
+      accepted: true,
+      completed: true,
+      state: downloaded,
+    }));
+    const installUpdate = vi.fn(async () => ({
+      accepted: true,
+      completed: true,
+      state: downloaded,
+    }));
+    using _bridge = stubGlobal("desktopBridge", {
+      downloadUpdate,
+      installUpdate,
+      getUpdateState: vi.fn(async () => downloaded),
+      onUpdateState: vi.fn(() => () => {}),
+    });
+    setup(available);
+    await using screen = await render(<SidebarUpdatePill />);
+
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: `Update ${available.availableVersion} available. Click to update and restart.`,
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(downloadUpdate).toHaveBeenCalledOnce();
+      expect(installUpdate).toHaveBeenCalledOnce();
+    });
+    expect(page.getByRole("button", { name: "Confirm" }).query()).toBeNull();
+  });
+
+  it("installs a downloaded update in one click without a confirmation dialog", async () => {
+    const downloaded: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      status: "downloaded",
+      downloadedVersion: "0.0.50-nightly.2",
+    };
+    const installUpdate = vi.fn(async () => ({
+      accepted: true,
+      completed: true,
+      state: downloaded,
+    }));
+    using _bridge = stubGlobal("desktopBridge", {
+      installUpdate,
+      onUpdateState: vi.fn(() => () => {}),
+    });
+    setup(downloaded);
+    await using screen = await render(<SidebarUpdatePill />);
+
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Update 0.0.50-nightly.2 downloaded. Click to restart and install.",
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(installUpdate).toHaveBeenCalledOnce();
+    });
+    expect(page.getByRole("button", { name: "Confirm" }).query()).toBeNull();
+  });
+});
