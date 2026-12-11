@@ -98,6 +98,31 @@ export function isReadAloudActionKey(event: KeyboardEvent): boolean {
   return key !== null && key.length === 1 && (keys?.includes(key) ?? false);
 }
 
+// Escape stops read aloud on window bubble after higher-priority layers and editable fields.
+export function canStopReadAloudOnEscape(event: KeyboardEvent): boolean {
+  if (
+    event.key !== "Escape" ||
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.repeat ||
+    event.shiftKey ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey
+  ) {
+    return false;
+  }
+  if (eventPathContainsSelector(event, TYPE_TO_FOCUS_EDITABLE_SELECTOR)) return false;
+  if (event.target instanceof Element && event.target.closest("[data-keybinding-capture]")) {
+    return false;
+  }
+  const ownerDocument = event.target instanceof Node ? event.target.ownerDocument : null;
+  const doc = ownerDocument ?? document;
+  if (doc.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR)) return false;
+  return doc.querySelector(`[${READ_ALOUD_ACTION_KEYS_ATTRIBUTE}]`) !== null;
+}
+
 // ComposerPendingUserInputPanel listens on document bubble for 1-9 option
 // shortcuts, so leave active option digits alone instead of typing into the composer.
 function isPendingUserInputOptionKey(event: KeyboardEvent): boolean {
