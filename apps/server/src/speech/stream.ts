@@ -51,12 +51,12 @@ export const runSpeechSocket = Effect.fn("speech.runSocket")(function* (
         const command = yield* decodeCommand(data);
         if (command.type === "start") {
           if (stream) return yield* fail("Speech stream already started.");
+          const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
           stream = yield* speech
             .startStream(command.options, {
               encoding: command.encoding,
               onPartial: (text) => {
-                if (!ended)
-                  void Effect.runPromise(send({ type: "partial", text })).catch(() => undefined);
+                if (!ended) void runPromise(send({ type: "partial", text })).catch(() => undefined);
               },
             })
             .pipe(Scope.provide(scope));

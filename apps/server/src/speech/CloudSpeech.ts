@@ -768,8 +768,7 @@ export const layer = Layer.effect(
           apiKeyProvider: "xai",
           supportsModelSelection: true,
           supportsVoiceSelection: true,
-          // Gemini has no speed parameter; streaming 1x audio lets clients change rate cleanly without double time-stretching.
-          speedAppliedByProvider: false,
+          speedAppliedByProvider: true,
         },
         models: loadSynthesisModels("xai"),
         request: (input) =>

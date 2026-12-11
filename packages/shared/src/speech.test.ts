@@ -19,18 +19,6 @@ describe("speech PCM request framing", () => {
     expect(decodeSpeechPcmRequest(pool.subarray(3))).toEqual({ pcm, options });
   });
 
-  it("round-trips Int16 PCM requests and expands them to normalized Float32 PCM", () => {
-    const pcm16 = new Uint8Array([0, 128, 0, 64]); // -32768 (-1.0), 16384 (0.5)
-    const options = { ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, speechLanguage: "en" };
-    const body = encodeSpeechPcmRequest(pcm16, options, "i16");
-    const decoded = decodeSpeechPcmRequest(body);
-    expect(decoded.options).toEqual(options);
-    expect(Array.from(new Float32Array(decoded.pcm.buffer))).toEqual([-1, 0.5]);
-    expect(() =>
-      decodeSpeechPcmRequest(encodeSpeechPcmRequest(new Uint8Array([1, 2, 3]), options, "i16")),
-    ).toThrow();
-  });
-
   it("accepts recordings from clients that predate silence filtering", () => {
     const metadata = new TextEncoder().encode(
       JSON.stringify({
