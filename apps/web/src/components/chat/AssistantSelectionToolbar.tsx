@@ -6,7 +6,7 @@ import {
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { MessagesSquareIcon, QuoteIcon, Volume2Icon } from "lucide-react";
-import { use, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { use, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   captureAssistantTextSelection,
@@ -19,9 +19,21 @@ import {
   resolveSelectionToolbarPosition,
 } from "~/lib/selectionActions";
 import { useOwnerWindow } from "~/lib/ownerWindow";
+import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { Button } from "../ui/button";
+import { Kbd } from "../ui/kbd";
 import { usePortalContainer } from "../ui/portal-container";
 import { BackgroundThreadContext } from "./backgroundThread";
+import {
+  SELECTION_ACTION_KEYS_ATTRIBUTE,
+  TYPE_TO_FOCUS_EDITABLE_SELECTOR,
+  TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
+  eventPathContainsSelector,
+} from "./composerFocusRedirect";
+
+const CITE_KEY = "c";
+const ASK_KEY = "a";
+const READ_KEY = "r";
 
 export function AssistantSelectionToolbar({
   viewport,
@@ -195,37 +207,79 @@ export function AssistantSelectionToolbar({
     };
   }, [backgroundThread, threadRef, view, viewport]);
 
-  if (!selection) return null;
-  const tooLong = selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
+  const tooLong =
+    selection !== null && selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
+  const readable =
+    selection !== null && readFromHere?.canRead(selection.citation.messageId) === true;
   const dismiss = () => {
     actionsRef.current?.cancel();
     setSelection(null);
   };
-  const cite = () => {
-    if (tooLong || !onCite?.(selection.citation, selection.sourceAnchor)) return false;
+  const finish = () => {
     view.getSelection()?.removeAllRanges();
     dismiss();
-    return true;
+  };
+  const cite = () => {
+    if (!selection || tooLong || !onCite?.(selection.citation, selection.sourceAnchor)) return;
+    finish();
   };
   const askInSideChat = () => {
-    if (tooLong || !onAskInSideChat?.(selection.citation)) return;
-    view.getSelection()?.removeAllRanges();
-    dismiss();
+    if (!selection || tooLong || !onAskInSideChat?.(selection.citation)) return;
+    finish();
   };
-  const { messageId } = selection.citation;
-  const readable = readFromHere?.canRead(messageId) === true;
   const read = () => {
+    if (!selection || !readable) return;
     const { range } = selection.sourceAnchor;
-    readFromHere?.read(messageId, range.startContainer, range.startOffset);
-    view.getSelection()?.removeAllRanges();
-    dismiss();
+    readFromHere?.read(selection.citation.messageId, range.startContainer, range.startOffset);
+    finish();
   };
+  const actionKeys = selection
+    ? [
+        onCite && !tooLong ? CITE_KEY : "",
+        onAskInSideChat && !tooLong ? ASK_KEY : "",
+        readable ? READ_KEY : "",
+      ].join("")
+    : "";
+
+  const onActionKey = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.repeat ||
+      event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      eventPathContainsSelector(event, TYPE_TO_FOCUS_EDITABLE_SELECTOR) ||
+      view.document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR)
+    ) {
+      return;
+    }
+    const key = surfaceShortcutKey(event);
+    if (key === null || key.length !== 1 || !actionKeys.includes(key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (key === CITE_KEY) cite();
+    else if (key === ASK_KEY) askInSideChat();
+    else read();
+  });
+  const hasActionKeys = actionKeys.length > 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for single-key selection actions on the document while the toolbar shows
+  useEffect(() => {
+    // Bare keys belong to the foreground chat, like Tab above.
+    if (!hasActionKeys || backgroundThread) return;
+    view.document.addEventListener("keydown", onActionKey, true);
+    return () => view.document.removeEventListener("keydown", onActionKey, true);
+  }, [backgroundThread, hasActionKeys, view]);
+
+  if (!selection) return null;
   if (!onCite && !onAskInSideChat && !readable) return null;
   return createPortal(
     <div
       ref={toolbarRef}
       role="toolbar"
       aria-label={gt`Selection actions`}
+      {...{ [SELECTION_ACTION_KEYS_ATTRIBUTE]: backgroundThread ? undefined : actionKeys }}
       className="fixed z-50 flex flex-wrap gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
       onPointerDown={(event) => event.preventDefault()}
       onKeyDown={(event) => {
@@ -243,24 +297,35 @@ export function AssistantSelectionToolbar({
           variant="ghost"
           disabled={tooLong}
           aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
+          aria-keyshortcuts={tooLong ? undefined : "C"}
           onClick={cite}
         >
           <QuoteIcon aria-hidden="true" />
           {tooLong
             ? gt`Shorten selection`
             : gt({ context: "verb, button that quotes the selected text" })`Cite`}
+          {tooLong || backgroundThread ? null : <Kbd aria-hidden="true">C</Kbd>}
         </Button>
       ) : null}
       {onAskInSideChat ? (
-        <Button type="button" size="sm" variant="ghost" disabled={tooLong} onClick={askInSideChat}>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={tooLong}
+          aria-keyshortcuts={tooLong ? undefined : "A"}
+          onClick={askInSideChat}
+        >
           <MessagesSquareIcon aria-hidden="true" />
           {gt`Ask in side chat`}
+          {tooLong || backgroundThread ? null : <Kbd aria-hidden="true">A</Kbd>}
         </Button>
       ) : null}
       {readable ? (
-        <Button type="button" size="sm" variant="ghost" onClick={read}>
+        <Button type="button" size="sm" variant="ghost" aria-keyshortcuts="R" onClick={read}>
           <Volume2Icon aria-hidden="true" />
           {gt`Read from here`}
+          {backgroundThread ? null : <Kbd aria-hidden="true">R</Kbd>}
         </Button>
       ) : null}
     </div>,
