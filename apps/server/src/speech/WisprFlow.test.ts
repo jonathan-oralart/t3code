@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   decodeWisprFlowResponses,
+  encodePcmFloat32ToInt16,
   encodePcmFloat32ToWav,
+  encodeWisprFlowPcmChunkRequest,
   encodeWisprFlowRequests,
   parseWisprFlowSession,
 } from "./WisprFlow.ts";
@@ -86,5 +88,16 @@ describe("WisprFlow", () => {
     const decoded = decodeWisprFlowResponses([heartbeat, outer]);
     expect(decoded.final).toBe("Hello world.");
     expect(decoded.plaintext).toBe("Hello world.");
+  });
+
+  it("encodes streaming PCM16 chunk requests with intermediate and final commits", () => {
+    const pcm16 = encodePcmFloat32ToInt16(new Float32Array([-1, 0, 0.5]));
+    expect(pcm16.byteLength).toBe(6);
+    const chunk = encodeWisprFlowPcmChunkRequest(pcm16, false);
+    const finalChunk = encodeWisprFlowPcmChunkRequest(new Uint8Array(0), true);
+    expect(chunk.at(-2)).toBe(0x20); // field 4 varint tag
+    expect(chunk.at(-1)).toBe(2); // non-final commit
+    expect(finalChunk.at(-2)).toBe(0x20);
+    expect(finalChunk.at(-1)).toBe(1); // final commit
   });
 });
