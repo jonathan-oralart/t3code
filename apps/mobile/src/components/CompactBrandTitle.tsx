@@ -1,5 +1,6 @@
 import { NATIVE_WORKSPACE_COLUMNS_SUPPORTED } from "../native/NativeWorkspaceColumns";
 import Constants from "expo-constants";
+import * as Updates from "expo-updates";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Platform, View } from "react-native";
@@ -18,6 +19,16 @@ export function brandTitleOffset(): number {
   return Platform.isPad && !NATIVE_WORKSPACE_COLUMNS_SUPPORTED ? IPAD_HOME_TITLE_OFFSET : 0;
 }
 
+function formatShortOtaAge(createdAt: Date): string {
+  const diffSeconds = Math.max(0, Math.floor((Date.now() - createdAt.getTime()) / 1000));
+  if (diffSeconds < 60) return "OTA · now";
+  const diffMinutes = Math.floor(diffSeconds / 60);
+  if (diffMinutes < 60) return `OTA · ${diffMinutes}m`;
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) return `OTA · ${diffHours}h`;
+  return `OTA · ${Math.floor(diffHours / 24)}d`;
+}
+
 export function CompactBrandTitle(
   props: {
     readonly allowFontScaling?: boolean;
@@ -28,6 +39,8 @@ export function CompactBrandTitle(
 ) {
   const gt = useGT();
   const stageLabel = resolveMobileStageLabel(Constants.expoConfig?.extra?.appVariant);
+  const otaBadge =
+    !Updates.isEmbeddedLaunch && Updates.createdAt ? formatShortOtaAge(Updates.createdAt) : null;
   const titleOffset = brandTitleOffset();
   const { scale } = useAndroidControlSizing();
   const [availableWidth, setAvailableWidth] = useState<number | null>(null);
@@ -81,6 +94,17 @@ export function CompactBrandTitle(
             {stageLabel}
           </Text>
         </View>
+      ) : null}
+      {otaBadge ? (
+        <Text
+          allowFontScaling={props.allowFontScaling}
+          maxFontSizeMultiplier={BRAND_MAX_FONT_SCALE}
+          className="text-foreground-muted/60"
+          numberOfLines={1}
+          style={{ fontSize: 10 * scale }}
+        >
+          {otaBadge}
+        </Text>
       ) : null}
     </View>
   );

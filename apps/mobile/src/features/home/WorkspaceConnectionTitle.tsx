@@ -1,7 +1,6 @@
 import { createContext, use, useEffect, useState, type ReactNode } from "react";
 import { Animated, Platform, Pressable, View } from "react-native";
 import { useAtomValue } from "@effect/atom-react";
-import * as Updates from "expo-updates";
 import { useGT, useMessages } from "gt-react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -102,16 +101,6 @@ function StatusFadeIn(props: {
   );
 }
 
-function formatShortOtaAge(createdAt: Date): string {
-  const diffSeconds = Math.max(0, Math.floor((Date.now() - createdAt.getTime()) / 1000));
-  if (diffSeconds < 60) return "OTA · now";
-  const diffMinutes = Math.floor(diffSeconds / 60);
-  if (diffMinutes < 60) return `OTA · ${diffMinutes}m`;
-  const diffHours = Math.floor(diffMinutes / 60);
-  if (diffHours < 24) return `OTA · ${diffHours}h`;
-  return `OTA · ${Math.floor(diffHours / 24)}d`;
-}
-
 export function WorkspaceConnectionTitle(props: {
   readonly brand: ReactNode;
   readonly onPress?: () => void;
@@ -124,30 +113,14 @@ export function WorkspaceConnectionTitle(props: {
   const gt = useGT();
   const size = props.size ?? "navbar";
   const { scale } = useAndroidControlSizing();
-  const otaBadge =
-    !Updates.isEmbeddedLaunch && Updates.createdAt ? formatShortOtaAge(Updates.createdAt) : null;
 
   if (status === null) {
-    const content = (
-      <View style={{ alignItems: "center", flexDirection: "row", gap: 6, minWidth: 0 }}>
-        {props.brand}
-        {otaBadge ? (
-          <Text
-            className="text-foreground-muted/60"
-            numberOfLines={1}
-            style={{ fontSize: 11 * scale }}
-          >
-            {otaBadge}
-          </Text>
-        ) : null}
-      </View>
-    );
     return props.grow ? (
       <View style={{ alignItems: "center", flex: 1, flexDirection: "row", minWidth: 0 }}>
-        {content}
+        {props.brand}
       </View>
     ) : (
-      content
+      <>{props.brand}</>
     );
   }
 
