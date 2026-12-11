@@ -6,8 +6,10 @@ import {
   readAloudTapAtShown,
   readAloudBlockFrom,
   readAloudSpeech,
+  readAloudStepStart,
   readAloudText,
   readAloudSentenceStart,
+  readAloudSentenceStarts,
   splitReadAloudSpans,
   splitReadAloudText,
   spokenWordAt,
@@ -446,4 +448,19 @@ it("picks speech up from the start of a word's sentence, unless that runs too lo
     expect(readAloudSentenceStart(spoken, spoken.indexOf(word))).toBe(spoken.indexOf(sentence));
   const long = `${"word ".repeat(100)}end`;
   expect(readAloudSentenceStart(long, long.indexOf("end"))).toBe(long.indexOf("end"));
+});
+
+it("steps backward and forward across lines and sentences", () => {
+  const text = "Heading.\nFirst sentence. Second sentence.\nFinal item.";
+  expect(readAloudSentenceStarts(text)).toEqual([
+    0,
+    text.indexOf("First"),
+    text.indexOf("Second"),
+    text.indexOf("Final"),
+  ]);
+  expect(readAloudStepStart(text, text.indexOf("sentence.") + 2, 1)).toBe(text.indexOf("Second"));
+  expect(readAloudStepStart(text, text.indexOf("Second") + 3, -1)).toBe(text.indexOf("First"));
+  expect(readAloudStepStart(text, text.indexOf("First"), -1)).toBe(0);
+  expect(readAloudStepStart(text, 3, -1)).toBe(0);
+  expect(readAloudStepStart(text, text.indexOf("Final"), 1)).toBeUndefined();
 });

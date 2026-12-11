@@ -392,7 +392,7 @@ it.effect("discovers Gemini TTS models and streams SSE PCM audio as MP3", () =>
         },
       },
     });
-    expect(catalog.speedAppliedByProvider).toBe(true);
+    expect(catalog.speedAppliedByProvider).toBe(false);
     const fastParts = yield* service
       .stream("google", {
         text: "Hello from Gemini.",
@@ -405,7 +405,9 @@ it.effect("discovers Gemini TTS models and streams SSE PCM audio as MP3", () =>
     const fastMp3Bytes = fastParts
       .filter((part): part is Uint8Array => part instanceof Uint8Array)
       .reduce((total, chunk) => total + chunk.byteLength, 0);
-    expect(fastMp3Bytes).toBeGreaterThan(0);
+    expect(fastMp3Bytes).toBe(mp3Bytes);
+    // Speed is applied on the client, so playing at another speed reuses the cached 1x piece.
+    expect(upstream).toHaveBeenCalledTimes(2);
   }),
 );
 

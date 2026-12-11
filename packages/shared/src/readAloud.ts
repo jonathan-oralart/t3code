@@ -473,6 +473,38 @@ export function readAloudSentenceStart(text: string, at: number) {
   return at - start > MAX_LEAD_IN ? at : start;
 }
 
+/** Spoken offsets where each line or sentence in `text` begins, in ascending order. */
+export function readAloudSentenceStarts(text: string): number[] {
+  const starts: number[] = [];
+  const first = text.search(/\S/);
+  if (first === -1) return starts;
+  starts.push(first);
+  for (const match of text.matchAll(/(?:[.!?؟۔]["'”’)\]]*\s+|\n+\s*|[。！？]["'”’）」』]?\s*)/gu)) {
+    const next = match.index + match[0].length;
+    if (next < text.length && /\S/.test(text.charAt(next))) {
+      starts.push(next);
+    }
+  }
+  return starts;
+}
+
+/**
+ * The spoken offset to jump to when stepping backward (`-1`) or forward (`1`) by one line/sentence
+ * from `at`, or undefined when stepping forward past the last sentence.
+ */
+export function readAloudStepStart(text: string, at: number, delta: -1 | 1): number | undefined {
+  const starts = readAloudSentenceStarts(text);
+  if (starts.length === 0) return undefined;
+  let current = 0;
+  for (let index = 1; index < starts.length; index++) {
+    if (starts[index]! <= at) current = index;
+    else break;
+  }
+  const target = current + delta;
+  if (target >= starts.length) return undefined;
+  return starts[Math.max(0, target)];
+}
+
 export function splitReadAloudText(text: string, limit = 3500) {
   return splitReadAloudSpans(text, limit).map((span) => span.text);
 }

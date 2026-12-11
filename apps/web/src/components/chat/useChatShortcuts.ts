@@ -15,6 +15,7 @@ import type { BranchToolbarHandle } from "../BranchToolbar";
 import { isInsideComposerFloatingLayer } from "./composerEventScope";
 import {
   eventPathContainsSelector,
+  isReadAloudActionKey,
   isSelectionActionKey,
   shouldTypeToFocusComposer,
   TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
@@ -80,6 +81,7 @@ function isBareKeyBlockedByUi(event: KeyboardEvent): boolean {
   const ownerDocument = event.target instanceof Element ? event.target.ownerDocument : document;
   return (
     isSelectionActionKey(event) ||
+    isReadAloudActionKey(event) ||
     eventPathContainsSelector(event, TYPE_TO_FOCUS_INTERACTIVE_SELECTOR) ||
     ownerDocument.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null
   );

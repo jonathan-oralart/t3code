@@ -1,8 +1,10 @@
 import { READ_ALOUD_SPEEDS } from "@t3tools/contracts";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { use, useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
 import { ArrowDownIcon, ArrowUpIcon, PauseIcon, PlayIcon, SquareIcon } from "lucide-react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
+import { useOwnerWindow } from "~/lib/ownerWindow";
+import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { readAloudController } from "../../speech/readAloud";
 import {
@@ -12,10 +14,25 @@ import {
 } from "../../speech/readAloudHighlight";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Kbd } from "../ui/kbd";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { BackgroundThreadContext } from "./backgroundThread";
 import { ComposerBanner } from "./ComposerBanner";
+import {
+  READ_ALOUD_ACTION_KEYS_ATTRIBUTE,
+  TYPE_TO_FOCUS_EDITABLE_SELECTOR,
+  TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
+  eventPathContainsSelector,
+} from "./composerFocusRedirect";
 import { VoiceWaveform } from "./VoiceInputPill";
+
+const PLAY_PAUSE_KEY = "h";
+const STEP_BACK_KEY = "u";
+const STEP_FORWARD_KEY = "i";
+const SLOWER_KEY = "j";
+const FASTER_KEY = "k";
+const READ_ALOUD_ACTION_KEYS = `${PLAY_PAUSE_KEY}${STEP_BACK_KEY}${STEP_FORWARD_KEY}${SLOWER_KEY}${FASTER_KEY}`;
 
 /** Tucked above the composer while a reply is read: what it is doing, how loud, how fast. */
 export function ReadAloudBar() {
@@ -27,9 +44,60 @@ export function ReadAloudBar() {
   );
   const away = useSyncExternalStore(subscribeReadAloudAway, readAloudAway);
   const settings = useClientSettings((value) => value.readAloud);
+  const backgroundThread = use(BackgroundThreadContext);
+  const view = useOwnerWindow();
   const shown =
     state.status === "loading" || state.status === "playing" || state.status === "paused";
   const [level, setLevel] = useState(0);
+  const applySpeed = (speed: number) => {
+    void updateClientSettings({ readAloud: { ...settings, speed } });
+    void readAloudController.setSpeed(speed);
+  };
+  const stepSpeed = (delta: -1 | 1) => {
+    let nearest = 0;
+    for (let index = 1; index < READ_ALOUD_SPEEDS.length; index++) {
+      if (
+        Math.abs(READ_ALOUD_SPEEDS[index]! - settings.speed) <
+        Math.abs(READ_ALOUD_SPEEDS[nearest]! - settings.speed)
+      ) {
+        nearest = index;
+      }
+    }
+    const next = READ_ALOUD_SPEEDS[nearest + delta];
+    if (next !== undefined) applySpeed(next);
+  };
+  const onShortcutKey = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.repeat ||
+      event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      eventPathContainsSelector(event, TYPE_TO_FOCUS_EDITABLE_SELECTOR) ||
+      (event.target instanceof Element && event.target.closest("[data-keybinding-capture]")) ||
+      view.document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR)
+    ) {
+      return;
+    }
+    const key = surfaceShortcutKey(event);
+    if (key === null || key.length !== 1 || !READ_ALOUD_ACTION_KEYS.includes(key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (key === PLAY_PAUSE_KEY) {
+      if (state.status === "paused") void readAloudController.resume();
+      else readAloudController.pause();
+    } else if (key === STEP_BACK_KEY) {
+      void readAloudController.step(-1);
+    } else if (key === STEP_FORWARD_KEY) {
+      void readAloudController.step(1);
+    } else if (key === SLOWER_KEY) {
+      stepSpeed(-1);
+    } else if (key === FASTER_KEY) {
+      stepSpeed(1);
+    }
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follows the playing audio's loudness, which only the player reports.
   useEffect(() => (shown ? readAloudController.subscribeLevel(setLevel) : undefined), [shown]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Holds a document listener that pauses reading when a page video or audio starts.
@@ -41,16 +109,29 @@ export function ReadAloudBar() {
     document.addEventListener("play", pauseForMedia, true);
     return () => document.removeEventListener("play", pauseForMedia, true);
   }, [shown]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listens for single-key playback shortcuts on the document while read aloud is active.
+  useEffect(() => {
+    if (!shown || backgroundThread) return;
+    view.document.addEventListener("keydown", onShortcutKey, true);
+    return () => view.document.removeEventListener("keydown", onShortcutKey, true);
+  }, [backgroundThread, shown, view]);
   if (!shown) return null;
   const paused = state.status === "paused";
   const toggle = paused ? gt`Resume reading` : gt`Pause reading`;
   return (
     <ComposerBanner.Attachment className="transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none">
-      <ComposerBanner.Root role="toolbar" aria-label={gt`Read aloud`}>
+      <ComposerBanner.Root
+        role="toolbar"
+        aria-label={gt`Read aloud`}
+        {...{
+          [READ_ALOUD_ACTION_KEYS_ATTRIBUTE]: backgroundThread ? undefined : READ_ALOUD_ACTION_KEYS,
+        }}
+      >
         <ComposerBanner.Row>
           <ComposerBanner.Content className="gap-1.5">
             <BarButton
               label={toggle}
+              shortcut={backgroundThread ? undefined : "H"}
               onClick={() =>
                 paused ? void readAloudController.resume() : readAloudController.pause()
               }
@@ -99,11 +180,7 @@ export function ReadAloudBar() {
             <div className="flex w-18 justify-end">
               <Select
                 value={String(settings.speed)}
-                onValueChange={(value) => {
-                  const speed = Number(value);
-                  void updateClientSettings({ readAloud: { ...settings, speed } });
-                  void readAloudController.setSpeed(speed);
-                }}
+                onValueChange={(value) => applySpeed(Number(value))}
               >
                 <SelectTrigger size="compact" variant="ghost" aria-label={gt`Read-aloud speed`}>
                   <SelectValue>{speedFormat.format(settings.speed)}×</SelectValue>
@@ -129,6 +206,7 @@ export function ReadAloudBar() {
 
 function BarButton(props: {
   readonly label: string;
+  readonly shortcut?: string | undefined;
   readonly onClick: () => void;
   readonly children: React.ReactNode;
 }) {
@@ -141,13 +219,19 @@ function BarButton(props: {
             size="icon-xs"
             variant="ghost"
             aria-label={props.label}
+            aria-keyshortcuts={props.shortcut}
             onClick={props.onClick}
           >
             {props.children}
           </Button>
         }
       />
-      <TooltipPopup>{props.label}</TooltipPopup>
+      <TooltipPopup>
+        <span className="inline-flex items-center gap-1.5">
+          <span>{props.label}</span>
+          {props.shortcut ? <Kbd aria-hidden="true">{props.shortcut}</Kbd> : null}
+        </span>
+      </TooltipPopup>
     </Tooltip>
   );
 }
