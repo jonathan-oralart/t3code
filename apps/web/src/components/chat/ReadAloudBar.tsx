@@ -1,5 +1,5 @@
 import { READ_ALOUD_SPEEDS } from "@t3tools/contracts";
-import { use, useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
+import { use, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
 import { ArrowDownIcon, ArrowUpIcon, PauseIcon, PlayIcon, SquareIcon } from "lucide-react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
@@ -48,6 +48,11 @@ export function ReadAloudBar() {
   const view = useOwnerWindow();
   const shown =
     state.status === "loading" || state.status === "playing" || state.status === "paused";
+  const reading = state.status === "loading" || state.status === "playing";
+  const previousReadingRef = useRef<{ readonly id: string | null; readonly reading: boolean }>({
+    id: null,
+    reading: false,
+  });
   const [level, setLevel] = useState(0);
   const applySpeed = (speed: number) => {
     void updateClientSettings({ readAloud: { ...settings, speed } });
@@ -109,6 +114,21 @@ export function ReadAloudBar() {
     document.addEventListener("play", pauseForMedia, true);
     return () => document.removeEventListener("play", pauseForMedia, true);
   }, [shown]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Releases composer focus when reading starts or resumes so single-key playback shortcuts work immediately.
+  useEffect(() => {
+    if (backgroundThread) return;
+    const previous = previousReadingRef.current;
+    previousReadingRef.current = { id: state.id, reading };
+    if (!reading || (previous.reading && previous.id === state.id)) return;
+    const active = view.document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active.closest('[data-chat-composer-form="true"]') !== null &&
+      active.closest(TYPE_TO_FOCUS_EDITABLE_SELECTOR) !== null
+    ) {
+      active.blur();
+    }
+  }, [backgroundThread, reading, state.id, view]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listens for single-key playback shortcuts on the document while read aloud is active.
   useEffect(() => {
     if (!shown || backgroundThread) return;

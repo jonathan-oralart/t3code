@@ -358,6 +358,7 @@ import {
 import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
+import { READ_ALOUD_ACTION_KEYS_ATTRIBUTE } from "./chat/composerFocusRedirect";
 import { toggleLatestThreadReadAloud } from "./chat/ReadAloudButton";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
@@ -2581,7 +2582,12 @@ export default function ChatView(props: ChatViewProps) {
       frame = window.requestAnimationFrame(() => {
         frame = window.requestAnimationFrame(() => {
           frame = null;
-          if (document.querySelector("[data-mcp-app-fullscreen]") !== null) return;
+          if (
+            document.querySelector("[data-mcp-app-fullscreen]") !== null ||
+            document.querySelector(`[${READ_ALOUD_ACTION_KEYS_ATTRIBUTE}]`) !== null
+          ) {
+            return;
+          }
           if (
             !isInSideChatPane(document.activeElement) &&
             shouldRefocusComposerOnWindowFocus(document.activeElement, document.getSelection())
