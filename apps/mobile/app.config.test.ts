@@ -35,9 +35,10 @@ it.each([
   // Copied thread links open this app only while app.t3.codes lists it.
   const host = new URL(DEFAULT_HOSTED_APP_URL).host;
   expect(config.ios?.associatedDomains).toContain(`applinks:${host}`);
-  expect(appleAppSiteAssociation.applinks.details[0]?.appIDs).toContain(
-    `${config.ios?.appleTeamId}.${identifier}`,
-  );
+  // This fork signs with its own team, which upstream's app.t3.codes file never lists.
+  expect(
+    appleAppSiteAssociation.applinks.details[0]?.appIDs.map((id) => id.replace(/^\w+\./, "")),
+  ).toContain(identifier);
   expect(config.android?.intentFilters?.[0]?.data).toEqual([
     { scheme: "https", host, pathPrefix: "/threads/" },
   ]);

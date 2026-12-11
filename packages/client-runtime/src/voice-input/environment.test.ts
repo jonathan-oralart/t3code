@@ -117,6 +117,7 @@ describe("startSpeechSynthesis", () => {
       expect(yield* start(Response.json({ token: "stream-token" }))).toEqual({
         url: "https://environment.example.test/api/voice/synthesis/audio?token=stream-token",
         token: "stream-token",
+        cached: false,
       });
     }),
   );
