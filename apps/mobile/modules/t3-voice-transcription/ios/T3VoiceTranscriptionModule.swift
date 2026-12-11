@@ -83,6 +83,8 @@ public class T3VoiceTranscriptionModule: Module {
 private final class LivePcmCapture {
   private let lock = NSLock()
   private var engine: AVAudioEngine?
+  private var converter: AVAudioConverter?
+  private var converterSourceFormat: AVAudioFormat?
   private var onChunk: ((Data) -> Void)?
   private var pending = Data()
   private var startedAt: Date?
@@ -93,47 +95,59 @@ private final class LivePcmCapture {
 
   func start(onChunk: @escaping (Data) -> Void) throws {
     stop(flush: false)
-    let engine = AVAudioEngine()
-    let inputNode = engine.inputNode
-    let inputFormat = inputNode.outputFormat(forBus: 0)
-    guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
-      throw NSError(
-        domain: "T3VoiceTranscription",
-        code: -1,
-        userInfo: [NSLocalizedDescriptionKey: "Audio input format is unavailable."],
-      )
-    }
     guard
       let targetFormat = AVAudioFormat(
         commonFormat: .pcmFormatInt16,
         sampleRate: 16_000,
         channels: 1,
         interleaved: true,
-      ),
-      let converter = AVAudioConverter(from: inputFormat, to: targetFormat)
+      )
     else {
       throw NSError(
         domain: "T3VoiceTranscription",
         code: -2,
-        userInfo: [NSLocalizedDescriptionKey: "Could not create 16 kHz PCM converter."],
+        userInfo: [NSLocalizedDescriptionKey: "Could not create 16 kHz PCM target format."],
       )
     }
 
-    lock.lock()
-    self.engine = engine
-    self.onChunk = onChunk
-    self.pending = Data()
-    self.startedAt = Date()
-    self.isRecording = true
-    self.meteringDb = -160.0
-    lock.unlock()
+    var lastError: Error?
+    for attempt in 0..<2 {
+      do {
+        try AVAudioSession.sharedInstance().setActive(true)
+        let engine = AVAudioEngine()
+        let inputNode = engine.inputNode
 
-    let tapFrames = AVAudioFrameCount(max(512, Int(inputFormat.sampleRate * 0.05)))
-    inputNode.installTap(onBus: 0, bufferSize: tapFrames, format: inputFormat) { [weak self] buffer, _ in
-      self?.handleBuffer(buffer, converter: converter, targetFormat: targetFormat)
+        lock.lock()
+        self.engine = engine
+        self.converter = nil
+        self.converterSourceFormat = nil
+        self.onChunk = onChunk
+        self.pending = Data()
+        self.startedAt = Date()
+        self.isRecording = true
+        self.meteringDb = -160.0
+        lock.unlock()
+
+        // Passing format: nil lets CoreAudio track the live hardware format across route switches.
+        inputNode.installTap(onBus: 0, bufferSize: 2_048, format: nil) { [weak self] buffer, _ in
+          self?.handleBuffer(buffer, targetFormat: targetFormat)
+        }
+        engine.prepare()
+        try engine.start()
+        return
+      } catch {
+        lastError = error
+        stop(flush: false)
+        if attempt == 0 {
+          Thread.sleep(forTimeInterval: 0.1)
+        }
+      }
     }
-    engine.prepare()
-    try engine.start()
+    throw lastError ?? NSError(
+      domain: "T3VoiceTranscription",
+      code: -1,
+      userInfo: [NSLocalizedDescriptionKey: "Could not start live audio capture."],
+    )
   }
 
   func stop(flush: Bool) {
@@ -142,6 +156,8 @@ private final class LivePcmCapture {
     let callback = self.onChunk
     let remainder = flush ? self.pending : Data()
     self.engine = nil
+    self.converter = nil
+    self.converterSourceFormat = nil
     self.onChunk = nil
     self.pending = Data()
     self.isRecording = false
@@ -170,11 +186,31 @@ private final class LivePcmCapture {
     ]
   }
 
+  private func resolveConverter(
+    from sourceFormat: AVAudioFormat,
+    to targetFormat: AVAudioFormat,
+  ) -> AVAudioConverter? {
+    lock.lock()
+    defer { lock.unlock() }
+    if let existing = converter, converterSourceFormat == sourceFormat {
+      return existing
+    }
+    guard let created = AVAudioConverter(from: sourceFormat, to: targetFormat) else {
+      return nil
+    }
+    converter = created
+    converterSourceFormat = sourceFormat
+    return created
+  }
+
   private func handleBuffer(
     _ buffer: AVAudioPCMBuffer,
-    converter: AVAudioConverter,
     targetFormat: AVAudioFormat,
   ) {
+    guard buffer.frameLength > 0, buffer.format.sampleRate > 0,
+      let converter = resolveConverter(from: buffer.format, to: targetFormat)
+    else { return }
+
     let ratio = targetFormat.sampleRate / buffer.format.sampleRate
     let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 16
     guard let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else {
