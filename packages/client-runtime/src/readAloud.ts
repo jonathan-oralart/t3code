@@ -32,6 +32,7 @@ import {
   readAloudPosition,
   readAloudSentenceStart,
   readAloudSpeech,
+  readAloudStepStart,
   smoothReadAloudLevel,
   splitReadAloudSpans,
   spokenWordAt,
@@ -363,7 +364,6 @@ export function createEnvironmentReadAloud(options: {
         environmentId,
         settings.model,
         settings.voice,
-        settings.speed,
         settings.language,
         text,
       ]);
@@ -513,6 +513,16 @@ export function createReadAloudController(
   /** Warms the first request a reading would make, given its text; false when it could not. */
   prewarmText?: (text: string, settings: ReadAloudSettings) => Promise<boolean>,
 ) {
+  const prewarmReplyKey = (markdown: string, settings: ReadAloudSettings) =>
+    JSON.stringify([
+      markdown,
+      settings.provider,
+      settings.environmentId,
+      settings.model,
+      settings.voice,
+      settings.language,
+      settings.skipCodeBlocks,
+    ]);
   const prewarmedReplies = new Map<string, number>();
   const prewarmStatuses = new Map<string, ReadAloudPrewarmStatus>();
   const readyExpiries = new Map<string, ReturnType<typeof setTimeout>>();
@@ -801,7 +811,7 @@ export function createReadAloudController(
      */
     getPrewarmStatus(markdown: string, settings: ReadAloudSettings): ReadAloudPrewarmStatus {
       if (settings.provider !== "google" || !settings.environmentId) return "idle";
-      return prewarmStatuses.get(JSON.stringify([markdown, settings])) ?? "idle";
+      return prewarmStatuses.get(prewarmReplyKey(markdown, settings)) ?? "idle";
     },
     subscribePrewarm(listener: () => void) {
       prewarmListeners.add(listener);
@@ -811,7 +821,7 @@ export function createReadAloudController(
     },
     async prewarm(markdown: string, settings: ReadAloudSettings) {
       if (!prewarmText || settings.provider !== "google" || !settings.environmentId) return;
-      const key = JSON.stringify([markdown, settings]);
+      const key = prewarmReplyKey(markdown, settings);
       if (!rememberRecently(prewarmedReplies, key)) return;
       if (prewarmStatuses.get(key) !== "ready") setPrewarmStatus(key, "warming");
       const pendingMath = prepareMath(markdown);
@@ -875,6 +885,25 @@ export function createReadAloudController(
       if (at >= chunkFrom && at < chunkEnd && playback?.seek?.(at - chunkStart))
         return Promise.resolve();
       return start(id, reading.markdown, reading.settings, from, true);
+    },
+    /** Moves backward (`-1`) or forward (`1`) by one line/sentence in the current reading. */
+    step(delta: -1 | 1) {
+      if (!reading || state.status === "idle" || state.status === "error") return null;
+      const current = reading;
+      const speech = readAloudSpeech(
+        current.markdown,
+        current.settings.skipCodeBlocks,
+        current.words,
+      );
+      const target = readAloudStepStart(speech.text, spokenAt, delta);
+      if (target === undefined) return null;
+      if (target >= chunkFrom && target < chunkEnd && playback?.seek?.(target - chunkStart)) {
+        spokenAt = target;
+        return Promise.resolve();
+      }
+      const from = speech.sources.slice(target).find((source) => source >= 0);
+      if (from === undefined) return null;
+      return start(current.id, current.markdown, current.settings, from, true, paused);
     },
     /** Reads on at `speed`; players that cannot change rate read again from the current word. */
     setSpeed(speed: number) {

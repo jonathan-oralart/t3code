@@ -752,3 +752,44 @@ it("prewarms a thread's reply when it finishes, not threads already finished whe
   expect(latestReply).toHaveBeenCalledTimes(3);
   stop();
 });
+
+it("steps backward and forward by line/sentence using in-chunk seek or restart", async () => {
+  const markdown = "First line.\n\nSecond line.\n\nThird line.";
+  const started = deferred<void>();
+  const finished = deferred<void>();
+  const sought: number[] = [];
+  let emitWord: ((word: SpokenWord | null) => void) | null = null;
+  const controller = createReadAloudController(async () => ({
+    play: async () => {
+      started.resolve();
+    },
+    pause: () => {},
+    stop: () => finished.resolve(),
+    finished: finished.promise,
+    words: (listener) => {
+      emitWord = listener;
+      return () => {
+        emitWord = null;
+      };
+    },
+    seek: (at) => {
+      sought.push(at);
+      return true;
+    },
+  }));
+  const settings = { ...DEFAULT_READ_ALOUD_SETTINGS, provider: "google" as const };
+  const run = controller.start("m1", markdown, settings);
+  await started.promise;
+  try {
+    const secondStart = "First line.\n".length;
+    const thirdStart = "First line.\nSecond line.\n".length;
+    emitWord?.({ start: secondStart + 6, end: secondStart + 10 });
+    await controller.step(1);
+    await controller.step(-1);
+    await controller.step(-1);
+    expect(sought).toEqual([thirdStart, secondStart, 0]);
+  } finally {
+    controller.stop();
+    await run;
+  }
+});

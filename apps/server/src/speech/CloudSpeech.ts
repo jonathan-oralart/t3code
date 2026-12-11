@@ -1,5 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - ffmpeg time-stretches Gemini PCM when speed != 1.
-import * as NodeChildProcess from "node:child_process";
+// @effect-diagnostics nodeBuiltinImport:off - reads Google ADC credentials from disk for Vertex auth.
 import * as NodeFS from "node:fs";
 import {
   SpeechSynthesisError,
@@ -32,8 +31,6 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
-import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Option from "effect/Option";
@@ -257,102 +254,6 @@ const GOOGLE_FALLBACK_MODELS = [
   { id: "gemini-2.5-pro-preview-tts", name: "Gemini 2.5 Pro TTS" },
 ] as const;
 
-function resolveFfmpegPath() {
-  for (const candidate of [
-    "/opt/homebrew/bin/ffmpeg",
-    "/usr/local/bin/ffmpeg",
-    "/usr/bin/ffmpeg",
-  ]) {
-    if (NodeFS.existsSync(candidate)) return candidate;
-  }
-  return "ffmpeg";
-}
-
-function timeStretchPcm(
-  chunks: Stream.Stream<Uint8Array, unknown>,
-  rate: number,
-  channels: number,
-  speed: number,
-): Stream.Stream<Uint8Array, unknown> {
-  if (Math.abs(speed - 1) < 0.001) return chunks;
-  return Stream.callback<Uint8Array, Error>((queue) =>
-    Effect.gen(function* () {
-      const proc = NodeChildProcess.spawn(
-        resolveFfmpegPath(),
-        [
-          "-hide_banner",
-          "-loglevel",
-          "error",
-          "-f",
-          "s16le",
-          "-ar",
-          String(rate),
-          "-ac",
-          String(channels),
-          "-i",
-          "pipe:0",
-          "-filter:a",
-          `atempo=${speed}`,
-          "-f",
-          "s16le",
-          "-ar",
-          String(rate),
-          "-ac",
-          String(channels),
-          "pipe:1",
-        ],
-        { stdio: ["pipe", "pipe", "ignore"] },
-      );
-      proc.stdout.on("data", (chunk: Buffer) => {
-        if (chunk.byteLength > 0) Queue.offerUnsafe(queue, new Uint8Array(chunk));
-      });
-      proc.on("error", (error) => {
-        Queue.failCauseUnsafe(queue, Cause.fail(error));
-      });
-      proc.on("close", (code) => {
-        if (code === 0) Queue.endUnsafe(queue);
-        else
-          Queue.failCauseUnsafe(
-            queue,
-            Cause.fail(new Error(`ffmpeg exited with code ${code ?? "unknown"}`)),
-          );
-      });
-      const feeder = yield* chunks.pipe(
-        Stream.runForEach((chunk) =>
-          Effect.callback<void, Error>((resume) => {
-            if (proc.stdin.destroyed || proc.stdin.writableEnded) {
-              resume(Effect.void);
-              return;
-            }
-            const ok = proc.stdin.write(chunk, (error) => {
-              if (error) resume(Effect.fail(error));
-            });
-            if (ok) resume(Effect.void);
-            else proc.stdin.once("drain", () => resume(Effect.void));
-          }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            if (!proc.stdin.destroyed && !proc.stdin.writableEnded) proc.stdin.end();
-          }),
-        ),
-        Effect.catch((error) =>
-          Effect.sync(() => {
-            Queue.failCauseUnsafe(
-              queue,
-              Cause.fail(error instanceof Error ? error : new Error(String(error))),
-            );
-            proc.kill("SIGKILL");
-          }),
-        ),
-        Effect.forkDetach,
-      );
-      return Effect.sync(() => {
-        if (!proc.killed) proc.kill("SIGKILL");
-      }).pipe(Effect.andThen(Fiber.interrupt(feeder)));
-    }),
-  );
-}
 // ElevenLabs and Google authenticate with provider-specific headers rather than bearer tokens.
 const authorize = (provider: CloudSpeechProvider, key: string) =>
   provider === "elevenlabs"
@@ -867,7 +768,8 @@ export const layer = Layer.effect(
           apiKeyProvider: "xai",
           supportsModelSelection: true,
           supportsVoiceSelection: true,
-          speedAppliedByProvider: true,
+          // Gemini has no speed parameter; streaming 1x audio lets clients change rate cleanly without double time-stretching.
+          speedAppliedByProvider: false,
         },
         models: loadSynthesisModels("xai"),
         request: (input) =>
@@ -974,7 +876,8 @@ export const layer = Layer.effect(
           apiKeyProvider: "google",
           supportsModelSelection: true,
           supportsVoiceSelection: true,
-          speedAppliedByProvider: true,
+          // Gemini has no speed parameter; streaming 1x audio lets clients change rate cleanly without double time-stretching.
+          speedAppliedByProvider: false,
         },
         models: googleSpeechModels,
         request: Effect.fnUntraced(function* (input: SpeechSynthesisRequest) {
@@ -1009,31 +912,26 @@ export const layer = Layer.effect(
           ).pipe(HttpClientRequest.bodyJsonUnsafe(payload));
         }),
         pcmFormat: () => ({ rate: GOOGLE_TTS_RATE, channels: 1 }),
-        pcmStream: (response, input) =>
-          timeStretchPcm(
-            response.stream.pipe(
-              Stream.decodeText(),
-              Stream.splitLines,
-              Stream.map((line) => line.trim()),
-              Stream.filter((line) => line.startsWith("data:")),
-              Stream.map((line) => line.slice(5).trim()),
-              Stream.filter((payload) => payload !== "" && payload !== "[DONE]"),
-              Stream.mapEffect((payload) => decodeGoogleAudioChunk(payload)),
-              Stream.flatMap((chunk) => {
-                const buffers: Uint8Array[] = [];
-                for (const candidate of chunk.candidates ?? []) {
-                  for (const part of candidate.content?.parts ?? []) {
-                    if (part.inlineData?.data) {
-                      buffers.push(Uint8Array.from(Buffer.from(part.inlineData.data, "base64")));
-                    }
+        pcmStream: (response) =>
+          response.stream.pipe(
+            Stream.decodeText(),
+            Stream.splitLines,
+            Stream.map((line) => line.trim()),
+            Stream.filter((line) => line.startsWith("data:")),
+            Stream.map((line) => line.slice(5).trim()),
+            Stream.filter((payload) => payload !== "" && payload !== "[DONE]"),
+            Stream.mapEffect((payload) => decodeGoogleAudioChunk(payload)),
+            Stream.flatMap((chunk) => {
+              const buffers: Uint8Array[] = [];
+              for (const candidate of chunk.candidates ?? []) {
+                for (const part of candidate.content?.parts ?? []) {
+                  if (part.inlineData?.data) {
+                    buffers.push(Uint8Array.from(Buffer.from(part.inlineData.data, "base64")));
                   }
                 }
-                return Stream.fromIterable(buffers);
-              }),
-            ),
-            GOOGLE_TTS_RATE,
-            1,
-            input.speed,
+              }
+              return Stream.fromIterable(buffers);
+            }),
           ),
         errorReason: (status) =>
           status === 404 ? "model-unavailable" : synthesisErrorReason(status),
@@ -1198,7 +1096,6 @@ export const layer = Layer.effect(
       JSON.stringify([
         input.model || GOOGLE_DEFAULT_MODEL,
         input.voice || GOOGLE_TTS_VOICES[0],
-        input.speed,
         input.language,
         input.text,
       ]);
