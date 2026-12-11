@@ -35,26 +35,19 @@ export function getNativePcmStreamModule(): NativePcmStreamModule | null {
 export function createIosPcmStreamRecorder(
   native: NativePcmStreamModule,
 ): NativeVoiceRecorder<RecordingStatus, RecorderState> {
-  let starting: Promise<void> | null = null;
   let started = false;
   return {
     get uri() {
       return null;
     },
     prepareToRecordAsync: async () => {
-      // AVAudioSession is already activated by VoiceInputProvider.configureRecording.
+      await native.startPcmStream!();
+      started = true;
     },
     record: () => {
-      started = true;
-      starting = native.startPcmStream!().catch(() => {
-        started = false;
-      });
+      // AVAudioEngine is already running from prepareToRecordAsync so failures surface cleanly.
     },
     stop: async () => {
-      if (starting) {
-        await starting.catch(() => {});
-        starting = null;
-      }
       if (!started) return;
       started = false;
       await native.stopPcmStream!();
@@ -76,7 +69,6 @@ export function createIosPcmStreamRecorder(
     setInput: () => {},
     release: () => {
       started = false;
-      starting = null;
       native.cancelPcmStream!();
     },
   };
