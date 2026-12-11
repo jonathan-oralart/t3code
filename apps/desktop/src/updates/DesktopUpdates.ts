@@ -66,6 +66,16 @@ const CHANNEL_CHANGE_RETRY_DELAY = Duration.seconds(1);
 const CHANNEL_CHANGE_RETRIES = 30;
 const AUTO_UPDATE_STARTUP_DELAY = "15 seconds";
 const AUTO_UPDATE_POLL_INTERVAL = "1 hour";
+const LOCAL_FEED_POLL_INTERVAL = "1 minute";
+
+function isLoopbackFeedUrl(url: string): boolean {
+  try {
+    const { hostname } = new URL(url);
+    return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+  } catch {
+    return false;
+  }
+}
 const AUTO_UPDATE_RETRY_DELAY = "2 minutes";
 const UPDATE_CHECK_WAIT = Duration.seconds(90);
 // The Windows installer can take over a minute to replace the app (Defender scans the payload), and
@@ -1187,8 +1197,15 @@ export const make = Effect.gen(function* () {
     yield* forkPoller("startup", (poll) =>
       Effect.sleep(AUTO_UPDATE_STARTUP_DELAY).pipe(Effect.andThen(poll)),
     );
+    // A feed on this machine is a local build server, so its new builds should surface quickly.
+    const pollInterval = Option.exists(
+      yield* Ref.get(appUpdateYmlConfigRef),
+      (config) => config.url !== undefined && isLoopbackFeedUrl(config.url),
+    )
+      ? LOCAL_FEED_POLL_INTERVAL
+      : AUTO_UPDATE_POLL_INTERVAL;
     yield* forkPoller("poll", (poll) =>
-      Effect.sleep(AUTO_UPDATE_POLL_INTERVAL).pipe(Effect.andThen(poll), Effect.forever),
+      Effect.sleep(pollInterval).pipe(Effect.andThen(poll), Effect.forever),
     );
     // A machine that slept through releases checks when it wakes, not at the next interval.
     const resumes = yield* Queue.sliding<void>(1);
