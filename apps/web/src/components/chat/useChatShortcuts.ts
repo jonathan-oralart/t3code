@@ -33,11 +33,12 @@ const SIDE_CHAT_PANE_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "rightPanel.close",
   "rightPanel.toggleMaximized",
 ]);
-/** A side chat's own commands, run from anywhere in its pane: its find and its queue. */
+/** A side chat's own commands, run from anywhere in its pane: its find, queue, and read aloud. */
 const SIDE_CHAT_OWN_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "chat.find",
   "thread.steerQueuedMessage",
   "thread.editQueuedMessage",
+  "thread.readAloud",
 ]);
 // The narrow right panel renders as a sheet-popup, so it must not block closing itself.
 const OPEN_LAYER = `:is(${TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR}):not([data-slot="sheet-popup"])`;

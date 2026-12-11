@@ -506,13 +506,18 @@ export class CloudSpeech extends Context.Service<
       request: SpeechSynthesisRequest,
     ) => Stream.Stream<SpeechSynthesisPart, SpeechSynthesisError | ServerSettingsError>;
     /**
-     * Starts synthesizing the first piece `stream` would request for `request`, in the background,
-     * so playing it soon after starts from cached audio. Gemini only; never fails.
+     * Synthesizes the first piece `stream` would request for `request` into the cache, resolving
+     * with whether it is cached. Gemini only; never fails.
      */
     readonly prewarm: (
       provider: CloudSpeechSynthesisProvider,
       request: SpeechSynthesisRequest,
-    ) => Effect.Effect<void>;
+    ) => Effect.Effect<boolean>;
+    /** True when the first piece of `request` is already warm or in flight in the cache. */
+    readonly isCached: (
+      provider: CloudSpeechSynthesisProvider,
+      request: SpeechSynthesisRequest,
+    ) => Effect.Effect<boolean>;
     readonly configured: Effect.Effect<CloudSpeechKeys, ServerSettingsError>;
     /** OpenRouter's public transcription catalog, cached briefly on this server. */
     readonly models: Effect.Effect<ReadonlyArray<CloudSpeechModel>, CloudSpeechError>;
@@ -1162,18 +1167,47 @@ export const layer = Layer.effect(
       );
       return replayPiece(entry);
     });
+    const isCached = Effect.fnUntraced(
+      function* (provider: CloudSpeechSynthesisProvider, request: SpeechSynthesisRequest) {
+        if (provider !== "google") return false;
+        const first = splitGoogleSpans(request.text)[0];
+        if (!first) return false;
+        const credential = (yield* credentials).google;
+        if (!credential) return false;
+        const now = yield* Clock.currentTimeMillis;
+        const key = googlePieceKey({
+          text: first.text,
+          model: request.model,
+          voice: request.voice,
+          speed: request.speed,
+          language: request.language,
+        });
+        const entry = googlePieces.get(key);
+        return Boolean(
+          entry &&
+          entry.expiresAt > now &&
+          sameCredential(entry.credential, credential) &&
+          !entry.failure,
+        );
+      },
+      (effect) => effect.pipe(Effect.catch(() => Effect.succeed(false))),
+    );
     const prewarm = (provider: CloudSpeechSynthesisProvider, request: SpeechSynthesisRequest) =>
       Effect.suspend(() => {
-        if (provider !== "google") return Effect.void;
+        if (provider !== "google") return Effect.succeed(false);
         const first = splitGoogleSpans(request.text)[0];
-        if (!first) return Effect.void;
+        if (!first) return Effect.succeed(false);
         return cachedGooglePiece({
           text: first.text,
           model: request.model,
           voice: request.voice,
           speed: request.speed,
           language: request.language,
-        }).pipe(Effect.ignore);
+        }).pipe(
+          Effect.flatMap(Stream.runDrain),
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
       }).pipe(Effect.withSpan("CloudSpeech.prewarm"));
     // Pieces play back to back as one stream; each is requested once the last one ends. A piece's
     // words move to its place in the request text and to where its audio starts.
@@ -1328,6 +1362,7 @@ export const layer = Layer.effect(
       synthesisModels,
       stream,
       prewarm,
+      isCached,
     });
   }),
 );

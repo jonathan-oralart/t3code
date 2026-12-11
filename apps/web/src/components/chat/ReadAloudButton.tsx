@@ -1,7 +1,10 @@
+import type { OrchestrationV2ProjectedTurnItem, ScopedThreadRef } from "@t3tools/contracts";
 import { useEffect, useSyncExternalStore } from "react";
-import { useGT } from "gt-react";
+import { msg, useGT } from "gt-react";
 import { Volume2Icon } from "lucide-react";
-import { useClientSettings } from "../../hooks/useSettings";
+import { getClientSettings, useClientSettings } from "../../hooks/useSettings";
+import { m } from "../../i18n/messages";
+import { readThreadVisibleTurnItems } from "../../state/entities";
 import { readAloudButtonAction } from "@t3tools/client-runtime/read-aloud";
 import { readAloudController, warmReadAloud } from "../../speech/readAloud";
 import { Button } from "../ui/button";
@@ -15,11 +18,60 @@ export function toastReadAloudError(id: string, title: string) {
     toastManager.add({ type: "error", title, description: result.error });
 }
 
+/** Finds the latest finished assistant reply with spoken text in a thread's timeline. */
+export function latestReadableAssistantReply(
+  visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+): { readonly messageId: string; readonly text: string } | null {
+  for (let index = visibleTurnItems.length - 1; index >= 0; index -= 1) {
+    const item = visibleTurnItems[index]?.item;
+    if (item?.type === "assistant_message" && !item.streaming && item.text.trim().length > 0) {
+      return { messageId: item.messageId, text: item.text };
+    }
+  }
+  return null;
+}
+
+/** Toggles read aloud for the latest finished assistant reply in the open thread. */
+export function toggleLatestThreadReadAloud(
+  threadRef: ScopedThreadRef | null,
+  routeThreadKey: string,
+): boolean {
+  const settings = getClientSettings().readAloud;
+  const current = readAloudController.getSnapshot();
+  const readingThisThread =
+    current.id?.startsWith(`${routeThreadKey}:`) === true &&
+    (current.status === "loading" || current.status === "playing" || current.status === "paused");
+  if (settings.provider === "off") {
+    if (readingThisThread) {
+      readAloudController.stop();
+      return true;
+    }
+    return false;
+  }
+  const latest =
+    threadRef === null ? null : latestReadableAssistantReply(readThreadVisibleTurnItems(threadRef));
+  if (!latest) {
+    if (readingThisThread) {
+      readAloudController.stop();
+      return true;
+    }
+    return false;
+  }
+  const id = `${routeThreadKey}:${latest.messageId}`;
+  void readAloudController.toggle(id, latest.text, settings).then(() => {
+    toastReadAloudError(id, m(msg("Could not read aloud")));
+  });
+  return true;
+}
+
 export function ReadAloudButton({ id, text }: { id: string; text: string }) {
   const settings = useClientSettings((value) => value.readAloud);
   const state = useSyncExternalStore(
     readAloudController.subscribe,
     readAloudController.getSnapshot,
+  );
+  const prewarmStatus = useSyncExternalStore(readAloudController.subscribePrewarm, () =>
+    readAloudController.getPrewarmStatus(text, settings),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loading the environment's local model while replies are on screen hides its startup from the first click.
   useEffect(() => warmReadAloud(settings), [settings]);
@@ -33,6 +85,19 @@ export function ReadAloudButton({ id, text }: { id: string; text: string }) {
       : action === "resume"
         ? gt`Resume reading`
         : gt`Read aloud`;
+  const prewarmSuffix =
+    !reading && prewarmStatus === "warming"
+      ? ` · ${gt`Warming…`}`
+      : !reading && prewarmStatus === "ready"
+        ? ` · ${gt`Ready (cached)`}`
+        : "";
+  const iconClassName = reading
+    ? "size-3"
+    : prewarmStatus === "warming"
+      ? "size-3 text-warning animate-pulse"
+      : prewarmStatus === "ready"
+        ? "size-3 text-success"
+        : "size-3";
   return (
     <Tooltip>
       <TooltipTrigger
@@ -49,7 +114,7 @@ export function ReadAloudButton({ id, text }: { id: string; text: string }) {
               toastReadAloudError(id, gt`Could not read aloud`);
             }}
           >
-            <Volume2Icon className="size-3" />
+            <Volume2Icon className={iconClassName} />
           </Button>
         }
       />
@@ -58,7 +123,7 @@ export function ReadAloudButton({ id, text }: { id: string; text: string }) {
           ? gt`Cancel speech generation`
           : state.id === id && state.error
             ? state.error
-            : label}
+            : `${label}${prewarmSuffix}`}
       </TooltipPopup>
     </Tooltip>
   );

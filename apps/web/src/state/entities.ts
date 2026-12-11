@@ -361,6 +361,13 @@ export function readThreadTurnItems(ref: ScopedThreadRef) {
   );
 }
 
+/** The thread's visible turn items with full message text, read once outside render. */
+export function readThreadVisibleTurnItems(
+  ref: ScopedThreadRef,
+): ReadonlyArray<OrchestrationV2ProjectedTurnItem> {
+  return appAtomRegistry.get(environmentThreadDetails.visibleTurnItemsAtom(ref));
+}
+
 export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | null {
   return appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
 }

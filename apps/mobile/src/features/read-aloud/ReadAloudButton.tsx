@@ -43,6 +43,9 @@ export function ReadAloudButton({
     readAloudController.subscribe,
     readAloudController.getSnapshot,
   );
+  const prewarmStatus = useSyncExternalStore(readAloudController.subscribePrewarm, () =>
+    readAloudController.getPrewarmStatus(text, settings),
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loading the environment's local model while replies are on screen hides its startup from the first click.
   useEffect(() => warmReadAloud(settings), [settings]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Has the environment start the latest reply's first sentence of speech, so pressing Play starts at once.
@@ -61,13 +64,23 @@ export function ReadAloudButton({
         : action === "resume"
           ? gt`Resume reading`
           : gt`Read aloud`;
+  const prewarmTint =
+    !reading && prewarmStatus === "warming"
+      ? "#f59e0b"
+      : !reading && prewarmStatus === "ready"
+        ? "#22c55e"
+        : undefined;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ selected: reading }}
       className="items-center justify-center"
-      style={{ width: buttonSize, height: buttonSize }}
+      style={{
+        width: buttonSize,
+        height: buttonSize,
+        opacity: !reading && prewarmStatus === "warming" ? 0.8 : 1,
+      }}
       onPress={async () => {
         await readAloudController.toggle(id, text, settings);
         alertReadAloudError(id, gt`Could not read aloud`);
@@ -77,7 +90,10 @@ export function ReadAloudButton({
       <SymbolView
         name="speaker.wave.2"
         size={iconSize}
-        tintColorClassName={reading ? "accent-foreground" : "accent-foreground-secondary"}
+        tintColor={prewarmTint}
+        tintColorClassName={
+          prewarmTint ? undefined : reading ? "accent-foreground" : "accent-foreground-secondary"
+        }
       />
     </Pressable>
   );

@@ -2,6 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
+import { readAloudButtonAction } from "@t3tools/client-runtime/read-aloud";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 
@@ -88,8 +89,10 @@ import {
   SquarePenIcon,
   TextSearchIcon,
   UserPlusIcon,
+  Volume2Icon,
   WorkflowIcon,
 } from "lucide-react";
+import { latestReadableAssistantReply, toggleLatestThreadReadAloud } from "./chat/ReadAloudButton";
 import { openThreadFind } from "./chat/threadFindStore";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
@@ -101,6 +104,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -152,6 +156,7 @@ import {
   usePrimaryEnvironmentId,
 } from "../state/environments";
 import {
+  readThreadVisibleTurnItems,
   useAnyEnvironmentHiding,
   useDescendantSubagentShells,
   useHiddenThreadKeys,
@@ -267,6 +272,7 @@ import {
   remoteProjectSourceIcon,
   sourceControlHostIcon,
 } from "./CommandPaletteAddProject";
+import { readAloudController } from "../speech/readAloud";
 import { useCommandPaletteThreadActions } from "./CommandPaletteThreadActions";
 import {
   CommandPaletteThreadQueryContext,
@@ -603,6 +609,10 @@ function OpenCommandPaletteDialog(props: {
   // Exclude subagents, delegated tasks, side chats, workflow steps, and departed copies so opening a project lands on a top-level thread.
   const threads = filterSearchableThreads(useVisibleThreadShells());
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const readAloudState = useSyncExternalStore(
+    readAloudController.subscribe,
+    readAloudController.getSnapshot,
+  );
   const providersByEnvironment = useEnvironmentProviders();
   const activeThreadRefForSubagents = activeThread
     ? scopeThreadRef(activeThread.environmentId, activeThread.id)
@@ -1651,6 +1661,37 @@ function OpenCommandPaletteDialog(props: {
         openThreadFind(activeThreadKey);
       },
     });
+  }
+
+  if (
+    activeThreadRefForSubagents !== null &&
+    activeThreadKey !== null &&
+    clientSettings.readAloudProvider !== "off"
+  ) {
+    const latestReply = latestReadableAssistantReply(
+      readThreadVisibleTurnItems(activeThreadRefForSubagents),
+    );
+    if (latestReply !== null) {
+      const readAloudId = `${activeThreadKey}:${latestReply.messageId}`;
+      const readAloudAction = readAloudButtonAction(readAloudState, readAloudId);
+      const readAloudTitle =
+        readAloudAction === "stop" || readAloudAction === "cancel"
+          ? gt`Stop reading`
+          : readAloudAction === "resume"
+            ? gt`Resume reading`
+            : gt`Read aloud latest reply`;
+      actionItems.push({
+        kind: "action",
+        value: "action:read-aloud-latest-reply",
+        title: readAloudTitle,
+        searchTerms: ["read", "aloud", "speak", "voice", "tts", "audio", "reply"],
+        icon: <Volume2Icon className={ITEM_ICON_CLASS} />,
+        shortcutCommand: "thread.readAloud",
+        run: async () => {
+          toggleLatestThreadReadAloud(activeThreadRefForSubagents, activeThreadKey);
+        },
+      });
+    }
   }
 
   if (activeThreadPreviewOpen && previewBridge) {

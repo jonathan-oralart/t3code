@@ -69,6 +69,17 @@ export function ReadAloudBar() {
                   ? gt`Paused`
                   : gt`Reading aloud`}
             </span>
+            {settings.provider === "google" && state.cached !== undefined ? (
+              <span
+                className={
+                  state.cached
+                    ? "shrink-0 rounded-full bg-success/15 px-1.5 py-0.5 text-3xs font-semibold leading-none text-success"
+                    : "shrink-0 rounded-full bg-info/15 px-1.5 py-0.5 text-3xs font-semibold leading-none text-info"
+                }
+              >
+                {state.cached ? `⚡ ${gt`Cached`}` : gt`Live`}
+              </span>
+            ) : null}
           </ComposerBanner.Content>
           <ComposerBanner.Actions className="flex-nowrap">
             {away ? (

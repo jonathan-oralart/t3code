@@ -89,7 +89,15 @@ export const SpeechSynthesisRequest = Schema.Struct({
 });
 export type SpeechSynthesisRequest = typeof SpeechSynthesisRequest.Type;
 /** Single-purpose credential for `SPEECH_SYNTHESIS_AUDIO_PATH`, so media elements need no headers. */
-export const SpeechSynthesisStream = Schema.Struct({ token: Schema.String });
+export const SpeechSynthesisStream = Schema.Struct({
+  token: Schema.String,
+  /** True when the first piece of audio was already warm in the server cache. */
+  cached: Schema.optionalKey(Schema.Boolean),
+});
+export const SpeechSynthesisPrewarmResult = Schema.Struct({
+  /** True once the first piece of audio is warm in the server cache. */
+  cached: Schema.Boolean,
+});
 /**
  * Where a provider's word timings come from: `provider` timestamps from its API, `boundary`
  * events from a platform voice, or an `estimated` spread of the text over the audio.

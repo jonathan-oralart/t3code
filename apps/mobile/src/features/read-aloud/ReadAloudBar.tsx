@@ -59,7 +59,7 @@ export function ReadAloudBar(props: {
       entering={FadeInDown.duration(180)}
       exiting={FadeOut.duration(120)}
     >
-      <ReadAloudBarControls id={id} status={state.status} />
+      <ReadAloudBarControls id={id} status={state.status} cached={state.cached} />
     </Animated.View>
   );
 }
@@ -67,8 +67,9 @@ export function ReadAloudBar(props: {
 function ReadAloudBarControls(props: {
   readonly id: string;
   readonly status: "loading" | "playing" | "paused";
+  readonly cached?: boolean | undefined;
 }) {
-  const { id, status } = props;
+  const { id, status, cached } = props;
   const gt = useGT();
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const settings = useReadAloudSettings();
@@ -142,16 +143,41 @@ function ReadAloudBarControls(props: {
               </Text>
             </Pressable>
           ) : (
-            <Text
-              className="min-w-0 shrink font-t3-medium text-sm text-foreground"
-              numberOfLines={1}
-            >
-              {status === "loading"
-                ? gt`Preparing to read`
-                : status === "paused"
-                  ? gt`Paused`
-                  : gt`Reading aloud`}
-            </Text>
+            <View className="min-w-0 shrink flex-row items-center gap-1.5">
+              <Text
+                className="min-w-0 shrink font-t3-medium text-sm text-foreground"
+                numberOfLines={1}
+              >
+                {status === "loading"
+                  ? gt`Preparing to read`
+                  : status === "paused"
+                    ? gt`Paused`
+                    : gt`Reading aloud`}
+              </Text>
+              {settings.provider === "google" && cached !== undefined ? (
+                <View
+                  style={{
+                    backgroundColor: cached
+                      ? "rgba(34, 197, 94, 0.16)"
+                      : "rgba(59, 130, 246, 0.16)",
+                    borderRadius: 999,
+                    paddingHorizontal: 6,
+                    paddingVertical: 2,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: cached ? "#22c55e" : "#60a5fa",
+                      fontSize: 10,
+                      fontWeight: "600",
+                    }}
+                    numberOfLines={1}
+                  >
+                    {cached ? `⚡ ${gt`Cached`}` : gt`Live`}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
           )}
         </View>
         <ReadAloudWaveform levels={status === "playing" ? levels : silent} />

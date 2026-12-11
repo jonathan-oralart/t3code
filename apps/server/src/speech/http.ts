@@ -198,6 +198,10 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         "startSynthesis",
         Effect.fn("environment.voice.startSynthesis")(function* (args) {
           yield* guard(args.endpoint.identifier);
+          const cached =
+            args.params.provider === "google"
+              ? yield* cloud.isCached("google", args.payload)
+              : false;
           const token = yield* synthesisStreams.start(args.params.provider, args.payload).pipe(
             Effect.catchTags({
               SpeechSynthesisError: (error) =>
@@ -207,7 +211,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
               ServerSettingsError: (error) => failEnvironmentInternal("internal_error", error),
             }),
           );
-          return { token };
+          return { token, ...(cached ? { cached: true } : {}) };
         }),
       )
       .handle(
@@ -215,8 +219,11 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.voice.prewarmSynthesis")(function* (args) {
           yield* guard(args.endpoint.identifier);
           // Only a speed-up: CloudSpeech never fails it, and local voices have nothing to warm.
-          if (args.params.provider !== "local")
-            yield* cloud.prewarm(args.params.provider, args.payload);
+          const cached =
+            args.params.provider !== "local"
+              ? yield* cloud.prewarm(args.params.provider, args.payload)
+              : false;
+          return { cached };
         }),
       )
       .handle(

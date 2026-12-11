@@ -110,6 +110,7 @@ export const readAloudController = createReadAloudController(
       return (timed = created);
     };
     return {
+      cached: speech.cached,
       play: () => audio.play(),
       pause: () => audio.pause(),
       stop: () => {

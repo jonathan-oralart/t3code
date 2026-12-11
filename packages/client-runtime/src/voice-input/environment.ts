@@ -428,10 +428,10 @@ export const startSpeechSynthesis = (
         ? error.cause
         : error,
     ),
-    Effect.map(({ token }) => {
+    Effect.map(({ token, cached }) => {
       const url = new URL(SPEECH_SYNTHESIS_AUDIO_PATH, endpoint);
       url.searchParams.set("token", token);
-      return { url: url.toString(), token };
+      return { url: url.toString(), token, cached: Boolean(cached) };
     }),
   );
 };

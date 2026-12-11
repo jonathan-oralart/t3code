@@ -550,6 +550,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "thread.settle": msg("Thread: Settle"),
   "thread.pin": msg("Thread: Pin"),
   "thread.regenerateTitle": msg("Thread: Regenerate Title"),
+  "thread.readAloud": msg("Thread: Read Aloud Latest Reply"),
   "thread.undo": msg("Thread: Undo"),
 };
 

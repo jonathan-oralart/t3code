@@ -234,6 +234,7 @@ export const readAloudController = createReadAloudController(
       });
     });
     return {
+      cached: speech.cached,
       play: async () => {
         if (pauseInBackground(settings)) return;
         if (settings.backgroundPlayback)

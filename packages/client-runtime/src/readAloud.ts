@@ -90,6 +90,8 @@ export type SpeechPlayback = {
   pause: () => void;
   stop: () => void;
   finished: Promise<void>;
+  /** Whether the first piece of audio came from the server's prewarm cache. */
+  cached?: boolean;
   /** Reports each word as it is spoken, and null when none is; returns the unsubscribe. */
   words?: (listener: (word: SpokenWord | null) => void) => () => void;
   /** Moves to the word at offset `at` of the text it speaks; false while its time is unknown. */
@@ -354,7 +356,7 @@ export function createEnvironmentReadAloud(options: {
         }
         if (catalog.error) throw new Error(catalog.error);
         // The model `start` sends, so both name the same cached audio.
-        await options.run(
+        const { cached } = await options.run(
           prewarmSpeechSynthesis(prepared, provider, {
             text,
             model: settings.model || catalog.defaultModel,
@@ -363,6 +365,10 @@ export function createEnvironmentReadAloud(options: {
             language: settings.language,
           }),
         );
+        if (!cached) {
+          prewarmed.delete(key);
+          return false;
+        }
         return true;
       } catch {
         prewarmed.delete(key);
@@ -395,7 +401,7 @@ export function createEnvironmentReadAloud(options: {
       signal.throwIfAborted();
       if (catalog.error) throw new Error(catalog.error);
       const model = settings.model || catalog.defaultModel;
-      const { url, token } = await options.run(
+      const { url, token, cached } = await options.run(
         startSpeechSynthesis(prepared, provider, {
           text,
           model,
@@ -411,6 +417,7 @@ export function createEnvironmentReadAloud(options: {
       const synthesizedSpeed = speechSpeedAppliedByProvider(catalog, model) ? settings.speed : 1;
       return {
         url,
+        cached,
         rate: (speed: number) => speed / synthesizedSpeed,
         /** The audio from `seconds` on, for players that cannot seek a stream of unknown length. */
         urlAt: (seconds: number) => {
@@ -438,10 +445,14 @@ function spokenWordStart(speech: ReadAloudSpeech, from: number) {
   return at === -1 ? undefined : spokenWordAt(speech.text, at).start;
 }
 
+/** Whether a reply's first piece has been prewarmed for instant playback. */
+export type ReadAloudPrewarmStatus = "idle" | "warming" | "ready";
+
 /** Whether a reading is idle, making speech, playing, paused, or failed, and for which message. */
 export type ReadAloudState = {
   readonly id: string | null;
-  readonly status: "idle" | "loading" | "playing" | "paused" | "error";
+  readonly status: "idle" | "playing" | "loading" | "paused" | "error";
+  readonly cached?: boolean;
   readonly error?: string;
 };
 
@@ -472,6 +483,19 @@ export function createReadAloudController(
   prewarmText?: (text: string, settings: ReadAloudSettings) => Promise<boolean>,
 ) {
   const prewarmedReplies = new Set<string>();
+  const prewarmStatuses = new Map<string, ReadAloudPrewarmStatus>();
+  const prewarmListeners = new Set<() => void>();
+  const setPrewarmStatus = (key: string, next: ReadAloudPrewarmStatus) => {
+    if (next === "idle") {
+      if (!prewarmStatuses.delete(key)) return;
+    } else {
+      if (prewarmStatuses.get(key) === next) return;
+      prewarmStatuses.set(key, next);
+      while (prewarmStatuses.size > 64)
+        prewarmStatuses.delete(prewarmStatuses.keys().next().value!);
+    }
+    for (const listener of prewarmListeners) listener();
+  };
   let state: ReadAloudState = { id: null, status: "idle" };
   let active: AbortController | null = null;
   let playback: SpeechPlayback | null = null;
@@ -651,7 +675,11 @@ export function createReadAloudController(
             if (active !== owner) return;
           } else break;
         } while (active === owner);
-        publish({ id, status: "playing" });
+        publish({
+          id,
+          status: "playing",
+          ...(next.cached !== undefined ? { cached: next.cached } : {}),
+        });
         await next.finished;
         if (active !== owner) return;
         stopFollowing();
@@ -734,10 +762,21 @@ export function createReadAloudController(
      * environment keeps it briefly. The text is made as `start` makes it, words included, so the
      * request matches the one Play sends. Each reply and setting is warmed once.
      */
+    getPrewarmStatus(markdown: string, settings: ReadAloudSettings): ReadAloudPrewarmStatus {
+      if (settings.provider !== "google" || !settings.environmentId) return "idle";
+      return prewarmStatuses.get(JSON.stringify([markdown, settings])) ?? "idle";
+    },
+    subscribePrewarm(listener: () => void) {
+      prewarmListeners.add(listener);
+      return () => {
+        prewarmListeners.delete(listener);
+      };
+    },
     async prewarm(markdown: string, settings: ReadAloudSettings) {
       if (!prewarmText || settings.provider !== "google" || !settings.environmentId) return;
       const key = JSON.stringify([markdown, settings]);
       if (!rememberOnce(prewarmedReplies, key)) return;
+      setPrewarmStatus(key, "warming");
       const pendingMath = prepareMath(markdown);
       const pendingEmoji = prepareReadAloudEmoji(markdown);
       const words: ReadAloudWords = {
@@ -748,7 +787,12 @@ export function createReadAloudController(
       const speech = readAloudSpeech(markdown, settings.skipCodeBlocks, words);
       const first = readAloudChunks(speech, 0, settings.provider)[0];
       // Not connected yet or failed: a later prewarm of this reply tries again.
-      if (!first || !(await prewarmText(first.text, settings))) prewarmedReplies.delete(key);
+      if (!first || !(await prewarmText(first.text, settings))) {
+        prewarmedReplies.delete(key);
+        setPrewarmStatus(key, "idle");
+        return;
+      }
+      setPrewarmStatus(key, "ready");
     },
     /** What message `id`'s read-aloud button does; see `readAloudButtonAction`. */
     async toggle(id: string, markdown: string, settings: ReadAloudSettings) {

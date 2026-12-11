@@ -538,9 +538,9 @@ it.effect("joins a prewarm still in flight instead of asking Gemini twice", () =
       return geminiAudio();
     });
     const service = yield* makeGeminiSpeech;
-    yield* service
+    const prewarming = yield* service
       .prewarm("google", geminiRequest(REPLY))
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream), Effect.forkChild);
     yield* Effect.promise(() => firstCall);
     const reading = yield* service
       .stream("google", geminiRequest(REPLY))
@@ -551,6 +551,7 @@ it.effect("joins a prewarm still in flight instead of asking Gemini twice", () =
       );
     release();
     const parts = yield* Fiber.join(reading);
+    expect(yield* Fiber.join(prewarming)).toBe(true);
     // One request per piece: the reading joined the prewarm's first piece.
     expect(asked.toSorted()).toEqual([FIRST_SENTENCE, REST].toSorted());
     expect(parts.filter(isPcmPart).map((part) => part.span.start)).toEqual([

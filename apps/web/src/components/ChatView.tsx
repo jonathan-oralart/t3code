@@ -359,6 +359,7 @@ import {
 import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
+import { toggleLatestThreadReadAloud } from "./chat/ReadAloudButton";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
@@ -3284,6 +3285,11 @@ export default function ChatView(props: ChatViewProps) {
       "thread.stop": ({ event }) => {
         if (!canInterruptRunningThread) return false;
         if (!event.repeat) void onInterruptStable();
+      },
+      "thread.readAloud": ({ event }) => {
+        if (!isServerThread) return false;
+        if (event.repeat) return;
+        return toggleLatestThreadReadAloud(routeThreadDetailRef, displayedTimelineKey);
       },
     },
     fallback: (command) => {

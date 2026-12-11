@@ -5,6 +5,7 @@ import {
   SpeechSynthesisError,
   SpeechSynthesisModelRequest,
   SpeechSynthesisPrepareRequest,
+  SpeechSynthesisPrewarmResult,
   SpeechSynthesisStream,
   SpeechMath,
   SpeechMathRequest,
@@ -929,6 +930,7 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
       headers: OptionalBearerHeaders,
       params: Schema.Struct({ provider: SpeechSynthesisProvider }),
       payload: SpeechSynthesisRequest,
+      success: SpeechSynthesisPrewarmResult,
       error: EnvironmentScopedOperationErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
   )
