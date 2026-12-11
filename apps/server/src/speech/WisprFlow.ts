@@ -817,7 +817,7 @@ export const openWisprFlowStream = Effect.fn("WisprFlow.openStream")(function* (
   let pending: Uint8Array = new Uint8Array(0);
   const allFrames: Uint8Array[] = [];
   let lastPartial = "";
-  let hasAudio = false;
+  let audioBytes = 0;
   let ended = false;
   let streamError: unknown;
   const done = Promise.withResolvers<Uint8Array[]>();
@@ -910,7 +910,7 @@ export const openWisprFlowStream = Effect.fn("WisprFlow.openStream")(function* (
 
   const feedPcm16 = (pcm16: Uint8Array) => {
     if (ended || pcm16.byteLength === 0) return;
-    hasAudio = true;
+    audioBytes += pcm16.byteLength;
     req.write(frameGrpcMessage(encodeWisprFlowPcmChunkRequest(pcm16, false)));
   };
 
@@ -927,7 +927,7 @@ export const openWisprFlowStream = Effect.fn("WisprFlow.openStream")(function* (
           : new WisprFlowError({ reason: "transport-error", cause: streamError }),
       );
     }
-    if (!hasAudio) {
+    if (audioBytes === 0) {
       close();
       return Effect.succeed("");
     }
@@ -962,8 +962,9 @@ export const openWisprFlowStream = Effect.fn("WisprFlow.openStream")(function* (
               : new WisprFlowError({ reason: "protocol-error", cause }),
         }),
       ),
+      Effect.tap(() => Effect.annotateCurrentSpan({ "wispr.audio_bytes": audioBytes })),
     );
-  });
+  }).pipe(Effect.withSpan("WisprFlow.finishStream"));
 
   return { feed, feedPcm16, finish, close } satisfies WisprFlowLiveStream;
 });
