@@ -4,6 +4,7 @@ import { m } from "../../i18n/messages";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { readAloudController } from "../read-aloud/playback";
+import { READ_ALOUD_PREWARM_WINDOW_MS } from "@t3tools/client-runtime/read-aloud";
 import { ReadAloudButton } from "../read-aloud/ReadAloudButton";
 import { ReadAloudMarkdownText } from "../read-aloud/ReadAloudMarkdownText";
 import {
@@ -421,9 +422,6 @@ const FRESH_ENTRY_WINDOW_MS = 3_000;
 function isFreshTimestamp(input: string): boolean {
   return isRecentTimestamp(input, FRESH_ENTRY_WINDOW_MS);
 }
-
-/** How long after a reply finishes it is still prewarmed for read aloud when shown. */
-const READ_ALOUD_PREWARM_WINDOW_MS = 10 * 60_000;
 
 function isRecentTimestamp(input: string, windowMs: number): boolean {
   const timestamp = Date.parse(input);

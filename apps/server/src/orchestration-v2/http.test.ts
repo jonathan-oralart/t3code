@@ -614,6 +614,48 @@ it.effect("returns weak ETag and 304 Not Modified for unchanged bounded thread s
   }),
 );
 
+const decodeTurnItemSync = Schema.decodeUnknownSync(OrchestrationV2TurnItem);
+
+it.effect("serves a thread's latest reply only once it is a finished assistant message", () =>
+  Effect.gen(function* () {
+    const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
+    const reply = (text: string, streaming: boolean, ordinal: number) =>
+      decodeTurnItemSync({
+        ...items[0],
+        id: `reply-${ordinal}`,
+        ordinal,
+        type: "assistant_message",
+        messageId: `message-${ordinal}`,
+        text,
+        streaming,
+      });
+    const latestReply = (writes: ReadonlyArray<OrchestrationV2TurnItem>) =>
+      Effect.gen(function* () {
+        yield* eventSink.write({
+          events: writes.map((item) => ({
+            id: EventId.make(`latest-reply-${item.id}-${item.ordinal}`),
+            type: "turn-item.updated" as const,
+            threadId: thread.id,
+            occurredAt: now,
+            payload: item,
+          })),
+        });
+        const response = yield* Effect.promise(() =>
+          handler(
+            new Request(`http://localhost/api/orchestration/threads/${thread.id}/latest-reply`),
+          ),
+        );
+        expect(response.status).toBe(200);
+        return yield* Effect.promise(() => response.json());
+      });
+
+    expect(yield* latestReply([items[0]!, reply("Done. Tests pass.", false, 1)])).toEqual({
+      text: "Done. Tests pass.",
+    });
+    expect(yield* latestReply([items[2]!, reply("Still writ", true, 3)])).toEqual({ text: null });
+  }),
+);
+
 const decodeHistoryPage = Schema.decodeUnknownSync(
   Schema.toCodecJson(OrchestrationV2ThreadHistoryPage),
 );

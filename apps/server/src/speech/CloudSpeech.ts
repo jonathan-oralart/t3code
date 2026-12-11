@@ -432,9 +432,10 @@ const CLOUD_SYNTHESIS_TEXT_LIMIT = 1000;
 const GOOGLE_FIRST_PIECE_LIMIT = 240;
 const XAI_SPEECH_RATE = 24_000;
 const SYNTHESIS_STALL_TIMEOUT = "30 seconds";
-// Gemini's first piece, kept so a reply prewarmed (or played) moments ago starts with no wait.
-const GOOGLE_PIECE_CACHE_SIZE = 12;
-const GOOGLE_PIECE_CACHE_TTL_MS = 10 * 60_000;
+// Gemini's first piece, kept so a reply prewarmed (or played) within the hour starts with no wait.
+// Clients warm every thread's finished reply; a piece is at most ~15 s of PCM (~0.7 MB).
+const GOOGLE_PIECE_CACHE_SIZE = 32;
+const GOOGLE_PIECE_CACHE_TTL_MS = 60 * 60_000;
 
 /** Keeps Gemini's first piece to ~1-2 sentences for lower TTFB while subsequent pieces stay large. */
 function splitGoogleSpans(text: string) {
@@ -1181,7 +1182,7 @@ export const layer = Layer.effect(
     // still being made, so a reply played during its prewarm joins it instead of asking twice.
     type CachedPiece = {
       readonly credential: SettingsSecretValue;
-      readonly expiresAt: number;
+      expiresAt: number;
       readonly parts: Array<SpeechSynthesisPart>;
       readonly progress: SubscriptionRef.SubscriptionRef<{
         readonly count: number;
@@ -1224,7 +1225,9 @@ export const layer = Layer.effect(
       const key = googlePieceKey(input);
       const cached = googlePieces.get(key);
       if (cached) {
-        // Most recently used last, so the oldest is evicted first.
+        // Most recently used last, so the oldest is evicted first. Each use restarts the TTL, so a
+        // client that confirmed a piece can count on it for the TTL from then.
+        cached.expiresAt = now + GOOGLE_PIECE_CACHE_TTL_MS;
         googlePieces.delete(key);
         googlePieces.set(key, cached);
         return replayPiece(cached);

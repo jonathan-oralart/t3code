@@ -387,6 +387,39 @@ export const layer = HttpApiBuilder.group(
               ),
             );
         }),
+      )
+      .handle(
+        "threadLatestReply",
+        Effect.fn("environment.orchestration.threadLatestReply")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+          const page = yield* threadManagement
+            .getTimelinePage(args.params.threadId, {
+              beforePosition: Number.POSITIVE_INFINITY,
+              limit: 1,
+              view: "messages",
+            })
+            .pipe(
+              traceLocalHandlerWork,
+              Effect.catch(
+                Effect.fnUntraced(function* (cause) {
+                  if (isThreadNotFound(cause))
+                    return yield* failEnvironmentNotFound("thread_not_found");
+                  return yield* failEnvironmentInternal(
+                    "orchestration_thread_snapshot_failed",
+                    cause,
+                  );
+                }),
+              ),
+            );
+          const item = page.items.at(-1)?.item;
+          return {
+            text:
+              item?.type === "assistant_message" && !item.streaming && item.text.trim()
+                ? item.text
+                : null,
+          };
+        }),
       );
   }),
 ).pipe(Layer.provide(NodeCrypto.layerDigest));

@@ -1,4 +1,4 @@
-import type { SpeechSynthesisProvider, SpeechSynthesisRequest } from "@t3tools/contracts";
+import type { SpeechSynthesisProvider, SpeechSynthesisRequest, ThreadId } from "@t3tools/contracts";
 import {
   encodeSpeechPcmRequest,
   speechPcm16ToFloat32,
@@ -39,14 +39,14 @@ const INFERENCE_OR_DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
 const isCloudSpeechError = Schema.is(CloudSpeechError);
 const isSpeechSynthesisError = Schema.is(SpeechSynthesisError);
 const isOpenRouterSignInError = Schema.is(OpenRouterSignInError);
-type EnvironmentApiClient<G extends "voice" | "auth"> = Effect.Success<
+type EnvironmentApiClient<G extends "voice" | "auth" | "orchestration"> = Effect.Success<
   ReturnType<typeof makeEnvironmentHttpApiGroupClient<G>>
 >;
 
 const request = Effect.fn("clientRuntime.voiceInput.environmentRequest")(function* <
   A,
   E,
-  G extends "voice" | "auth",
+  G extends "voice" | "auth" | "orchestration",
 >(input: {
   readonly group: G;
   readonly prepared: PreparedConnection;
@@ -467,6 +467,17 @@ export const prewarmSpeechSynthesis = (
     path: (urls) => urls.prewarmSynthesis({ params: { provider } }),
     run: ({ client, headers }) =>
       client.prewarmSynthesis({ headers, params: { provider }, payload }),
+  });
+
+/** The thread's last reply when it is a finished assistant message, for prewarming. */
+export const getThreadLatestReply = (prepared: PreparedConnection, threadId: ThreadId) =>
+  request({
+    group: "orchestration",
+    prepared,
+    method: "GET",
+    timeoutMs: 10_000,
+    path: (urls) => urls.threadLatestReply({ params: { threadId } }),
+    run: ({ client, headers }) => client.threadLatestReply({ headers, params: { threadId } }),
   });
 
 /**
