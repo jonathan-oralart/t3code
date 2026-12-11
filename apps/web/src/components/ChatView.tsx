@@ -2816,6 +2816,7 @@ export default function ChatView(props: ChatViewProps) {
     onOpenToolDiffStable,
     openChangesFromThreadPanelStable,
     openFileSurfaceStable,
+    toggleRightPanelFullscreenStable,
     toggleRightPanelMaximizedStable,
     toggleRightPanelStable,
     toggleThreadPanelStable,
@@ -3306,6 +3307,7 @@ export default function ChatView(props: ChatViewProps) {
     return window.desktopBridge?.onMenuAction((action) => {
       if (action === "rightPanel.toggle") toggleRightPanelStable();
       else if (action === "rightPanel.toggleMaximized") toggleRightPanelMaximizedStable();
+      else if (action === "rightPanel.toggleFullscreen") toggleRightPanelFullscreenStable();
       else if (action === "rightPanel.close") closeActiveRightPanelSurfaceStable();
       else if (action === "thread.copyReference" && !isCommandPaletteOpen()) {
         copyActiveThreadReferenceStable();
@@ -3316,6 +3318,7 @@ export default function ChatView(props: ChatViewProps) {
     backgroundThread,
     toggleRightPanelStable,
     toggleRightPanelMaximizedStable,
+    toggleRightPanelFullscreenStable,
     closeActiveRightPanelSurfaceStable,
     copyActiveThreadReferenceStable,
   ]);
