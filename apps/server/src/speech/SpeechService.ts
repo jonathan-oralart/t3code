@@ -41,6 +41,35 @@ import { nativeSpeechLanguage } from "./nativeLanguage.ts";
 import { SILERO_VAD } from "./silero.ts";
 import { isSpeechPlatformSupported } from "./platform.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
+import * as WisprFlow from "./WisprFlow.ts";
+
+const WISPR_FLOW_MODEL = {
+  id: WisprFlow.WISPR_FLOW_MODEL_ID,
+  name: "Wispr Flow",
+  description: "Uses your signed-in Wispr Flow desktop session on this computer.",
+  size: 0,
+  languages: WisprFlow.WISPR_FLOW_LANGUAGES,
+  accuracy: 0,
+  speed: 0,
+  recommended: false,
+  supportsStreaming: false,
+  supportsLanguageDetection: true,
+  supportsTranslation: false,
+} as const;
+
+const isWisprFlowModelId = (modelId: string) => modelId === WISPR_FLOW_MODEL.id;
+
+function concatFloat32(chunks: readonly Float32Array[]): Float32Array {
+  let total = 0;
+  for (const chunk of chunks) total += chunk.length;
+  const out = new Float32Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
 
 const PREPARED_MODEL_IDLE_MS = 5 * 60_000;
 
@@ -277,8 +306,26 @@ const make = Effect.gen(function* () {
     ServerSettings.ServerSettingsService["Service"]["getSettings"]
   >;
 
+  const wisprSessionPath = WisprFlow.defaultWisprFlowSessionPath(platform);
+
+  const isWisprSelected = (settings: SettingsSnapshot) =>
+    isWisprFlowModelId(settings.speechModelId);
+
   const selectedModel = (settings: SettingsSnapshot): SpeechModel =>
     getSpeechModel(settings.speechModelId) ?? getSpeechModel(DEFAULT_SPEECH_MODEL_ID)!;
+
+  const transcribeWisprFlow = Effect.fn("SpeechService.transcribeWisprFlow")(function* (
+    pcm: Float32Array,
+    options: SpeechTranscriptionOptions,
+  ) {
+    const dictionary = normalizeSpeechCustomWords(options.speechCustomWords);
+    const customWords = dictionary.map(({ term }) => term);
+    const text = yield* WisprFlow.transcribeWithWisprFlow(pcm, options, wisprSessionPath).pipe(
+      Effect.mapError((cause) => new SpeechOperationError({ operation: "transcription", cause })),
+    );
+    const correct = makeSpeechTextCorrector(customWords, dictionary);
+    return correct(text).trim();
+  });
 
   let silenceRetryAt = 0;
   const acquireSilenceModel = Effect.fn("SpeechService.acquireSilenceModel")(function* (
@@ -456,6 +503,32 @@ const make = Effect.gen(function* () {
   const currentStatus = Effect.fn("SpeechService.currentStatus")(function* (
     settings: SettingsSnapshot,
   ): Effect.fn.Return<EnvironmentSpeechStatus> {
+    if (isWisprSelected(settings)) {
+      const ready = WisprFlow.isWisprFlowAvailable(wisprSessionPath);
+      const gpuDevices = yield* discoverGpuDevices.pipe(Effect.orElseSucceed(() => []));
+      return {
+        supported: true,
+        state: activeTranscriptions > 0 ? "transcribing" : ready ? "ready" : "missing-model",
+        modelId: WISPR_FLOW_MODEL.id,
+        model: WISPR_FLOW_MODEL.name,
+        size: WISPR_FLOW_MODEL.size,
+        supportsStreaming: WISPR_FLOW_MODEL.supportsStreaming,
+        supportsBufferedStreaming: true,
+        supportsModelLinking: true,
+        supportsTranslation: WISPR_FLOW_MODEL.supportsTranslation,
+        languages: WISPR_FLOW_MODEL.languages,
+        supportsLanguageDetection: WISPR_FLOW_MODEL.supportsLanguageDetection,
+        acceleration: settings.speechAcceleration,
+        benchmarkTier:
+          settings.speechAcceleration === "cpu" ||
+          (settings.speechAcceleration === "auto" && gpuDevices.length === 0)
+            ? "cpu"
+            : "accelerated",
+        modelUnloadTimeout: settings.speechModelUnloadTimeout,
+        modelLoadState: activeOperation ? "busy" : "loaded",
+        gpuDevices,
+      };
+    }
     if (unsupportedReason) return { supported: false, reason: unsupportedReason };
     const definition = selectedModel(settings);
     const ready = yield* store.isReady(definition);
@@ -494,8 +567,10 @@ const make = Effect.gen(function* () {
     settings: SettingsSnapshot,
     includeBenchmarks: boolean,
   ): Effect.fn.Return<SpeechModels> {
+    const wisprSelected = isWisprSelected(settings);
+    const wisprAvailable = WisprFlow.isWisprFlowAvailable(wisprSessionPath);
     const selected = selectedModel(settings);
-    const models = yield* Effect.forEach(
+    const nativeModels = yield* Effect.forEach(
       SPEECH_MODELS,
       (definition) =>
         Effect.all([store.isReady(definition), store.linkedFrom(definition)]).pipe(
@@ -514,7 +589,7 @@ const make = Effect.gen(function* () {
               supportsStreaming: definition.supportsStreaming,
               supportsLanguageDetection: definition.supportsLanguageDetection,
               supportsTranslation: definition.supportsTranslation,
-              active: ready && selected.id === definition.id,
+              active: !wisprSelected && ready && selected.id === definition.id,
               state: operation
                 ? operation.verifying
                   ? "verifying"
@@ -529,6 +604,27 @@ const make = Effect.gen(function* () {
         ),
       { concurrency: "unbounded" },
     );
+    const models: EnvironmentSpeechModel[] =
+      wisprAvailable || wisprSelected
+        ? [
+            {
+              id: WISPR_FLOW_MODEL.id,
+              name: WISPR_FLOW_MODEL.name,
+              description: WISPR_FLOW_MODEL.description,
+              size: WISPR_FLOW_MODEL.size,
+              languages: WISPR_FLOW_MODEL.languages,
+              accuracy: WISPR_FLOW_MODEL.accuracy,
+              speed: WISPR_FLOW_MODEL.speed,
+              recommended: WISPR_FLOW_MODEL.recommended,
+              supportsStreaming: WISPR_FLOW_MODEL.supportsStreaming,
+              supportsLanguageDetection: WISPR_FLOW_MODEL.supportsLanguageDetection,
+              supportsTranslation: WISPR_FLOW_MODEL.supportsTranslation,
+              active: wisprAvailable && wisprSelected,
+              state: "installed",
+            },
+            ...nativeModels,
+          ]
+        : nativeModels;
     return { models };
   });
 
@@ -560,29 +656,35 @@ const make = Effect.gen(function* () {
 
   const prepareModel = readSettings("model preparation").pipe(
     Effect.flatMap((settings) =>
-      exclusive(
-        "model preparation",
-        requireSupported.pipe(
-          Effect.andThen(installedModelPath(selectedModel(settings))),
-          Effect.flatMap((modelPath) =>
-            attempt("model preparation", (signal) =>
-              loadModel(
-                modelPath,
-                selectedModel(settings),
-                AbortSignal.any([signal, lifetime.signal]),
-                settings.speechAcceleration,
+      isWisprSelected(settings)
+        ? WisprFlow.isWisprFlowAvailable(wisprSessionPath)
+          ? Effect.void
+          : Effect.fail(new SpeechModelNotFoundError({ modelId: WISPR_FLOW_MODEL.id }))
+        : exclusive(
+            "model preparation",
+            requireSupported.pipe(
+              Effect.andThen(installedModelPath(selectedModel(settings))),
+              Effect.flatMap((modelPath) =>
+                attempt("model preparation", (signal) =>
+                  loadModel(
+                    modelPath,
+                    selectedModel(settings),
+                    AbortSignal.any([signal, lifetime.signal]),
+                    settings.speechAcceleration,
+                  ),
+                ).pipe(
+                  Effect.timeout("2 minutes"),
+                  Effect.catchTags({
+                    TimeoutError: (cause) =>
+                      Effect.fail(
+                        new SpeechOperationError({ operation: "model preparation", cause }),
+                      ),
+                  }),
+                ),
               ),
-            ).pipe(
-              Effect.timeout("2 minutes"),
-              Effect.catchTags({
-                TimeoutError: (cause) =>
-                  Effect.fail(new SpeechOperationError({ operation: "model preparation", cause })),
-              }),
             ),
+            () => downloading?.modelId === selectedModel(settings).id,
           ),
-        ),
-        () => downloading?.modelId === selectedModel(settings).id,
-      ),
     ),
   );
 
@@ -602,6 +704,21 @@ const make = Effect.gen(function* () {
       return yield* exclusive(
         "transcription",
         Effect.gen(function* () {
+          if (isWisprSelected(settings)) {
+            const pcm = yield* Effect.try({
+              try: () => decodeSpeechPcm(pcmBytes),
+              catch: (cause) => speechError("transcription", cause),
+            });
+            if (pcm.length === 0) return "";
+            activeTranscriptions += 1;
+            return yield* transcribeWisprFlow(pcm, options).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  activeTranscriptions -= 1;
+                }),
+              ),
+            );
+          }
           yield* requireSupported;
           const pcm = yield* Effect.try({
             try: () => decodeSpeechPcm(pcmBytes),
@@ -708,7 +825,6 @@ const make = Effect.gen(function* () {
   // Stream setup shares the public startStream span.
   const openStream = Effect.fnUntraced(function* (options: SpeechTranscriptionOptions) {
     const operation = "streaming transcription";
-    yield* requireSupported;
     const released = Promise.withResolvers<void>();
     // @effect-diagnostics-next-line abortControllerInEffect:off - Stream cancellation must abort native work independently of the caller fiber.
     const controller = new AbortController();
@@ -757,6 +873,61 @@ const make = Effect.gen(function* () {
       }),
     );
     const settings = yield* readSettings(operation);
+    if (isWisprSelected(settings)) {
+      if (!WisprFlow.isWisprFlowAvailable(wisprSessionPath)) {
+        return yield* new SpeechModelNotFoundError({ modelId: WISPR_FLOW_MODEL.id });
+      }
+      const received: Float32Array[] = [];
+      let busy = false;
+      return {
+        feed: (bytes: Uint8Array) =>
+          Effect.suspend(() => {
+            if (busy || finished || closed || signal.aborted) {
+              return Effect.fail(speechError(operation, new Error("Speech stream is not ready.")));
+            }
+            if (bytes.byteLength > SPEECH_STREAM_MAX_CHUNK_BYTES) {
+              return Effect.fail(
+                new SpeechInvalidAudioError({
+                  byteLength: bytes.byteLength,
+                  message: "Speech stream audio limit exceeded.",
+                }),
+              );
+            }
+            return Effect.try({
+              try: () => {
+                received.push(decodeSpeechPcm(bytes));
+                return { revision: 0, text: null };
+              },
+              catch: (cause) => speechError(operation, cause),
+            });
+          }),
+        finish: Effect.suspend(() => {
+          if (busy || finished || closed || signal.aborted) {
+            return Effect.fail(speechError(operation, new Error("Speech stream is not ready.")));
+          }
+          busy = true;
+          const combined = concatFloat32(received);
+          if (combined.length === 0) {
+            busy = false;
+            finished = true;
+            return Effect.succeed("");
+          }
+          return transcribeWisprFlow(combined, options).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                finished = true;
+              }),
+            ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                busy = false;
+              }),
+            ),
+          );
+        }),
+      };
+    }
+    yield* requireSupported;
     const definition = selectedModel(settings);
     if (downloading?.modelId === definition.id) return yield* new SpeechBusyError({ operation });
     const language = effectiveSpeechLanguage(definition, options.speechLanguage);
@@ -924,6 +1095,13 @@ const make = Effect.gen(function* () {
       exclusive(
         "model selection",
         Effect.gen(function* () {
+          if (isWisprFlowModelId(modelId)) {
+            if (!WisprFlow.isWisprFlowAvailable(wisprSessionPath))
+              return yield* new SpeechModelNotFoundError({ modelId });
+            yield* attempt("model selection", () => disposeModel());
+            yield* writeSettings("model selection", { speechModelId: modelId });
+            return;
+          }
           const definition = getSpeechModel(modelId);
           if (!definition || !(yield* store.isReady(definition)))
             return yield* new SpeechModelNotFoundError({ modelId });

@@ -334,7 +334,7 @@ function ModelCard(props: ModelCardProps) {
               <T>Use model</T>
             </Button>
           )}
-          {model.state === "installed" ? (
+          {model.state === "installed" && model.size > 0 ? (
             <SharedTooltipTrigger
               render={
                 <Button
