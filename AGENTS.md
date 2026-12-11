@@ -1,5 +1,11 @@
 # T3 Code
 
+## Personal fork (`personal/main`)
+
+- **Remotes & branches:** `origin` is `jonathan-oralart/t3code` (default branch `personal/main`); `upstream` is `pingdotgg/t3code` (`main`). Merge personal work into `personal/main` and push with `git push origin personal/main`. Never push to `upstream` or commit to `main`.
+- **Rebuilding the macOS desktop app:** After merging into `personal/main` in `~/Developer/t3code` (with a clean checkout), **always** run `bash ~/.t3-personal/stage.sh` (~4 minutes). It builds an Apple Development–signed (`XB5U87PMF7`) update with `app-update.yml` pointing at the local feed server (`127.0.0.1:39871`), and the running T3 Code app offers it via its 1-click update button within a minute (no keychain prompt). **Never** build with `--target dir` and `cp -R` over `/Applications/T3 Code (Beta).app` — that strips `app-update.yml` and the signing Team ID and breaks in-app updates.
+- **Recovery / rollback:** If `/Applications/T3 Code (Beta).app` is ever replaced with an unsigned build, quit T3 Code and run `bash ~/.t3-personal/install.sh` once to restore the latest staged signed build. Previous apps are saved in `~/.t3-personal/rollback/`.
+
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 
 You can think of T3 Code as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop, Codex App, Cursor Glass and Conductor.
