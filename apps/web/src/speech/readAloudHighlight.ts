@@ -20,18 +20,13 @@ const UNSPOKEN_SELECTOR =
 /** A file chip. Read aloud says the ones marked spoken, as the name and lines in their label. */
 const FILE_CHIP_SELECTOR = ".chat-markdown-file-link";
 const FILE_LABEL_SELECTOR = "[data-slot=context-chip-label]";
-/** After the user scrolls, following waits this long and for the word to be back in view. */
-const FOLLOW_PAUSE_MS = 3_000;
-/** Following holds still this long after the pointer lands on a word, so a click hits that word. */
-const HOVER_HOLD_MS = 1_500;
-/** The word stays in the middle of the timeline; leaving that band scrolls it to 40%. */
-const FOLLOW_BAND = { top: 0.2, bottom: 0.8, target: 0.4 };
+/** Where in the timeline the player's way back puts the word being read. */
+const RETURN_TARGET = 0.4;
 /** The elements read aloud as one block each; matches `rehypeSpeechOffsets`. */
 const SPEECH_BLOCK_SELECTOR = "p, li, h1, h2, h3, h4, h5, h6, tr, pre";
 /** Elements that keep their own clicks: links, controls, code blocks, and math. */
 const INTERACTIVE_SELECTOR =
   "a, button, input, textarea, select, summary, label, pre, [role=button], [role=link], [contenteditable=true], .katex";
-const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 /**
  * Rendered formulas, tinted whole through their element's background: a text highlight through
  * their SVG paints over the glyphs it crosses.
@@ -45,8 +40,6 @@ let highlights: {
   readonly hover: Highlight;
 } | null = null;
 let scroller: HTMLElement | null = null;
-let userScrolledAt: number | null = null;
-let hoveredAt: number | null = null;
 let readingId: string | null = null;
 let alignedBlock: { root: HTMLElement; start: number; element: HTMLElement } | null = null;
 // The word being read, for the player's way back to it.
@@ -115,11 +108,10 @@ export function setReadAloudRevealer(next: (id: string) => boolean) {
   };
 }
 
-/** Brings the word being read back into view and lets the thread follow it again. */
+/** Brings the word being read back into view; the thread never scrolls to it on its own. */
 export function returnToReadAloud() {
   if (!readingId) return;
-  userScrolledAt = null;
-  if (readingRange?.startContainer.isConnected) return follow(readingRange, true);
+  if (readingRange?.startContainer.isConnected) return scrollToRange(readingRange);
   for (const reveal of revealers) {
     if (reveal(readingId)) return;
   }
@@ -211,10 +203,7 @@ function paint() {
     measureAway();
     return;
   }
-  if (highlight.id !== readingId) {
-    readingId = highlight.id;
-    userScrolledAt = null;
-  }
+  readingId = highlight.id;
   const root = roots.get(highlight.id);
   const rootConnected = Boolean(root?.isConnected);
   const found = root?.isConnected ? blockElement(root, highlight) : null;
@@ -242,7 +231,6 @@ function paint() {
       readingRange = document.createRange();
       readingRange.selectNode(formula);
       watchScroller(formula.closest<HTMLElement>(".messages-timeline-scroll"));
-      follow(readingRange);
     }
     return measureAway();
   }
@@ -288,7 +276,6 @@ function paint() {
   };
   watchScroller(block.closest<HTMLElement>(".messages-timeline-scroll"));
   readingRange = wordRange ?? formulaRange ?? blockRange;
-  follow(readingRange);
   measureAway();
 }
 
@@ -455,14 +442,12 @@ export function hoverReadAloudWord(id: string, event: MouseEvent) {
   const word = wordAtPoint(id, event);
   highlights.hover.clear();
   if (word) highlights.hover.add(word);
-  hoveredAt = word ? performance.now() : null;
   const root = roots.get(id);
   if (root) root.style.cursor = word ? "pointer" : "";
 }
 
 export function clearReadAloudHover(id: string) {
   highlights?.hover.clear();
-  hoveredAt = null;
   const root = roots.get(id);
   if (root) root.style.cursor = "";
 }
@@ -587,25 +572,13 @@ function range(text: SpokenText, start: number, end: number) {
   return result;
 }
 
-function follow(target: Range | null, force = false) {
-  if (!target || !scroller) return;
-  if (!force && hoveredAt !== null && performance.now() - hoveredAt < HOVER_HOLD_MS) return;
+function scrollToRange(target: Range) {
+  if (!scroller) return;
   const rect = target.getClientRects()[0] ?? target.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return;
   const view = scroller.getBoundingClientRect();
-  if (userScrolledAt !== null && !force) {
-    if (performance.now() - userScrolledAt < FOLLOW_PAUSE_MS) return;
-    // Never pull the user back; follow again once they bring the word into view themselves.
-    if (rect.bottom < view.top || rect.top > view.bottom) return;
-    userScrolledAt = null;
-  }
-  if (
-    rect.top >= view.top + view.height * FOLLOW_BAND.top &&
-    rect.bottom <= view.top + view.height * FOLLOW_BAND.bottom
-  )
-    return;
   scroller.scrollBy({
-    top: rect.top - (view.top + view.height * FOLLOW_BAND.target),
+    top: rect.top - (view.top + view.height * RETURN_TARGET),
     behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
   });
 }
@@ -615,28 +588,10 @@ const onScroll = () => {
   highlights?.hover.clear();
   measureAway();
 };
-const markUserScroll = () => {
-  userScrolledAt = performance.now();
-};
-const markScrollKey = (event: KeyboardEvent) => {
-  if (SCROLL_KEYS.has(event.key)) markUserScroll();
-};
-// Dragging the scrollbar targets the scroll element itself.
-const markScrollbarDrag = (event: PointerEvent) => {
-  if (event.target === scroller) markUserScroll();
-};
 
 function watchScroller(next: HTMLElement | null) {
   if (next === scroller) return;
-  scroller?.removeEventListener("wheel", markUserScroll);
-  scroller?.removeEventListener("touchmove", markUserScroll);
-  scroller?.removeEventListener("keydown", markScrollKey);
-  scroller?.removeEventListener("pointerdown", markScrollbarDrag);
   scroller?.removeEventListener("scroll", onScroll);
   scroller = next;
   next?.addEventListener("scroll", onScroll, { passive: true });
-  next?.addEventListener("wheel", markUserScroll, { passive: true });
-  next?.addEventListener("touchmove", markUserScroll, { passive: true });
-  next?.addEventListener("keydown", markScrollKey);
-  next?.addEventListener("pointerdown", markScrollbarDrag);
 }
