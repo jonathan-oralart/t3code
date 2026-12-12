@@ -888,7 +888,9 @@ export const layer = Layer.effect(
         request: Effect.fnUntraced(function* (input: SpeechSynthesisRequest) {
           const model = encodeURIComponent(input.model || GOOGLE_DEFAULT_MODEL);
           const payload = {
-            contents: [{ role: "user", parts: [{ text: input.text }] }],
+            // Gemini sometimes skips a line after a newline, such as a trailing "1. Heading.", and
+            // blocks already end in punctuation, so spaces keep the pauses and every word.
+            contents: [{ role: "user", parts: [{ text: input.text.replaceAll("\n", " ") }] }],
             generationConfig: {
               responseModalities: ["AUDIO"],
               speechConfig: {
