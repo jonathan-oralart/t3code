@@ -33,7 +33,14 @@ const INTERACTIVE_SELECTOR =
  */
 const MATH_SELECTOR = "[data-markdown-math]";
 
-const roots = new Map<string, HTMLElement>();
+interface HighlightRoot {
+  readonly element: HTMLElement;
+  readonly start: number;
+  readonly end: number;
+  readonly markdown?: string;
+}
+
+const roots = new Map<string, Set<HighlightRoot>>();
 let highlights: {
   readonly block: Highlight;
   readonly word: Highlight;
@@ -124,7 +131,10 @@ const supported = () =>
  * A ref for the element that renders message `id`'s markdown. Rows mount and unmount as the
  * timeline virtualizes, so the highlight is painted again whenever the row returns.
  */
-export function readAloudHighlightRoot(id: string) {
+export function readAloudHighlightRoot(
+  id: string,
+  segment?: { readonly start: number; readonly end: number; readonly markdown?: string },
+) {
   return (element: HTMLElement | null) => {
     if (!element || !supported()) return;
     if (!highlights) {
@@ -139,11 +149,63 @@ export function readAloudHighlightRoot(id: string) {
       readAloudController.subscribe(markReading);
       markReading();
     }
-    roots.set(id, element);
+    const entry: HighlightRoot = {
+      element,
+      start: segment?.start ?? 0,
+      end: segment?.end ?? Number.POSITIVE_INFINITY,
+      ...(segment?.markdown === undefined ? {} : { markdown: segment.markdown }),
+    };
+    let entries = roots.get(id);
+    if (!entries) {
+      entries = new Set();
+      roots.set(id, entries);
+    }
+    entries.add(entry);
     paint();
     return () => {
-      if (roots.get(id) === element) roots.delete(id);
+      entries.delete(entry);
+      if (entries.size === 0 && roots.get(id) === entries) roots.delete(id);
     };
+  };
+}
+
+function activeRoot(id: string, highlight: ReadAloudHighlight): HighlightRoot | null {
+  const entries = roots.get(id);
+  if (!entries) return null;
+  for (const entry of entries) {
+    if (!entry.element.isConnected) continue;
+    if (highlight.word.start >= entry.start && highlight.word.start < entry.end) return entry;
+  }
+  for (const entry of entries) {
+    if (!entry.element.isConnected) continue;
+    if (highlight.block.start < entry.end && highlight.block.end > entry.start) return entry;
+  }
+  return null;
+}
+
+function rootForNode(id: string, node: Node): HighlightRoot | null {
+  const entries = roots.get(id);
+  if (!entries) return null;
+  for (const entry of entries) {
+    if (entry.element.isConnected && entry.element.contains(node)) return entry;
+  }
+  return null;
+}
+
+function shiftHighlight(highlight: ReadAloudHighlight, offset: number): ReadAloudHighlight {
+  if (offset === 0) return highlight;
+  return {
+    ...highlight,
+    block: {
+      ...highlight.block,
+      start: Math.max(0, highlight.block.start - offset),
+      end: Math.max(0, highlight.block.end - offset),
+    },
+    word: {
+      ...highlight.word,
+      start: Math.max(0, highlight.word.start - offset),
+      end: Math.max(0, highlight.word.end - offset),
+    },
   };
 }
 
@@ -204,14 +266,18 @@ function paint() {
     return;
   }
   readingId = highlight.id;
-  const root = roots.get(highlight.id);
+  const matchedRoot = activeRoot(highlight.id, highlight);
+  const root = matchedRoot?.element;
+  const localHighlight = matchedRoot ? shiftHighlight(highlight, matchedRoot.start) : highlight;
   const rootConnected = Boolean(root?.isConnected);
-  const found = root?.isConnected ? blockElement(root, highlight) : null;
+  const found = root?.isConnected
+    ? blockElement(root, localHighlight, matchedRoot?.markdown)
+    : null;
   const block = found?.element;
   // A word spoken for a formula has no cue: the formula is tinted as one word.
   const formula =
-    root?.isConnected && !highlight.word.cue
-      ? formulaAt(root, highlight.word.start, highlight.word.end)
+    root?.isConnected && !localHighlight.word.cue
+      ? formulaAt(root, localHighlight.word.start, localHighlight.word.end)
       : null;
   if (!block) {
     readingRange = null;
@@ -283,6 +349,7 @@ function paint() {
 function blockElement(
   root: HTMLElement,
   highlight: ReadAloudHighlight,
+  segmentMarkdown?: string,
 ): {
   readonly element: HTMLElement | undefined;
   readonly text?: SpokenText;
@@ -299,12 +366,12 @@ function blockElement(
   }
   // Only a tight list item shows its own words bare, on its first line, before the blocks nested in
   // it; a loose one wraps them in paragraphs, and a quote or sublist has its own element.
-  const markdown = readAloudController.getReadingMarkdown(highlight.id);
+  const markdown = segmentMarkdown ?? readAloudController.getReadingMarkdown(highlight.id);
   if (best && !markdown?.slice(best.start, block.start).includes("\n")) {
     const text = spokenText(best.element, true);
     if (text.value.trim()) return { element: best.element, text, strategy: "data-speech-start" };
   }
-  const byText = blockElementByText(root, highlight, best?.element);
+  const byText = blockElementByText(root, highlight, best?.element, segmentMarkdown);
   if (byText) return byText;
   return {
     element: best?.element,
@@ -321,6 +388,7 @@ function blockElementByText(
   root: HTMLElement,
   highlight: ReadAloudHighlight,
   scope = root,
+  segmentMarkdown?: string,
 ): { readonly element: HTMLElement; readonly strategy: ReadAloudHighlightStrategy } | null {
   const { block } = highlight;
   if (
@@ -344,7 +412,7 @@ function blockElementByText(
   });
   // Cues distinguish words within a block. Align the whole reply when several blocks match.
   if (matches.length > 1) {
-    const markdown = readAloudController.getReadingMarkdown(highlight.id);
+    const markdown = segmentMarkdown ?? readAloudController.getReadingMarkdown(highlight.id);
     if (markdown !== undefined) {
       const shown = spokenText(root);
       const mapping = readAloudShownText(markdown, shown.value, {
@@ -377,8 +445,10 @@ function blockElementByText(
  * when a block has one, a match outside it falls back to the block's start.
  */
 export function readAloudSourceAt(id: string, markdown: string, node: Node, offset: number) {
-  const root = roots.get(id);
-  if (!root?.isConnected || !root.contains(node)) return null;
+  const entry = rootForNode(id, node);
+  if (!entry) return null;
+  const root = entry.element;
+  const localMarkdown = entry.markdown ?? markdown;
   const element = node instanceof Element ? node : node.parentElement;
   const block = element?.closest<HTMLElement>(SPEECH_BLOCK_SELECTOR);
   const own =
@@ -390,11 +460,15 @@ export function readAloudSourceAt(id: string, markdown: string, node: Node, offs
   const from =
     at === null
       ? null
-      : readAloudSourceAtShown(markdown, text.value, at, {
+      : readAloudSourceAtShown(localMarkdown, text.value, at, {
           math: root.querySelector(MATH_SELECTOR) !== null,
         });
-  if (!own) return from;
-  return from !== null && from >= own.start && from < own.end ? from : own.start;
+  const local = !own
+    ? from
+    : from !== null && from >= own.start && from < own.end
+      ? from
+      : own.start;
+  return local === null ? null : entry.start + local;
 }
 
 /** The word under a pointer in message `id` while it is read aloud, as a DOM range. */
@@ -408,8 +482,9 @@ function wordAtPoint(id: string, event: MouseEvent) {
   )
     return null;
   const caret = caretAt(event.clientX, event.clientY);
-  const root = roots.get(id);
-  if (!caret || !(caret.node instanceof Text) || !root?.contains(caret.node)) return null;
+  if (!caret || !(caret.node instanceof Text)) return null;
+  const entry = rootForNode(id, caret.node);
+  if (!entry) return null;
   const { start, end } = spokenWordAt(caret.node.data, caret.offset);
   if (start === end) return null;
   const word = document.createRange();
@@ -442,14 +517,15 @@ export function hoverReadAloudWord(id: string, event: MouseEvent) {
   const word = wordAtPoint(id, event);
   highlights.hover.clear();
   if (word) highlights.hover.add(word);
-  const root = roots.get(id);
-  if (root) root.style.cursor = word ? "pointer" : "";
+  const entry = event.target instanceof Node ? rootForNode(id, event.target) : null;
+  if (entry) entry.element.style.cursor = word ? "pointer" : "";
 }
 
 export function clearReadAloudHover(id: string) {
   highlights?.hover.clear();
-  const root = roots.get(id);
-  if (root) root.style.cursor = "";
+  const entries = roots.get(id);
+  if (!entries) return;
+  for (const entry of entries) entry.element.style.cursor = "";
 }
 
 /**

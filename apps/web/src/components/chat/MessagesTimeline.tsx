@@ -1,4 +1,5 @@
 import { readAloudController } from "../../speech/readAloud";
+import { collectContiguousReadAloudGroups } from "@t3tools/shared/read-aloud";
 import { READ_ALOUD_PREWARM_WINDOW_MS } from "@t3tools/client-runtime/read-aloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
@@ -755,6 +756,17 @@ const ConversationTimeline = memo(function ConversationTimeline({
     revealedMessageId,
   });
   const rows = useStableRows(rawRows, listIdentityKey);
+  const readAloudGroups = collectContiguousReadAloudGroups(rows, (row) =>
+    row.kind === "message" && row.message.role === "assistant"
+      ? {
+          messageId: row.message.id,
+          text: row.message.text,
+          runId: row.message.runId,
+          streaming: Boolean(row.message.streaming) || row.assistantCopyStreaming,
+          isTerminal: row.showAssistantMeta || row.assistantMetaBelow === true,
+        }
+      : null,
+  );
   const readAloudSettings = useClientSettings((settings) => settings.readAloud);
   // The reply just finished, which is the one most likely played next; older threads are skipped.
   const lastRow = rows.findLast(isMessageRow);
@@ -766,7 +778,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     lastRow.message.text.trim()
       ? lastRow.message
       : null;
-  const prewarmText = lastReply?.text ?? null;
+  const prewarmText =
+    lastReply === null ? null : (readAloudGroups.get(lastReply.id)?.text ?? lastReply.text);
   const prewarmUpdatedAt = lastReply?.updatedAt ?? null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Has the environment start the finished reply's first sentence of speech, so pressing Play starts at once.
   useEffect(() => {
@@ -781,9 +794,26 @@ const ConversationTimeline = memo(function ConversationTimeline({
   useEffect(
     () =>
       setReadAloudRevealer((id) => {
-        const index = rows.findIndex(
-          (row) => row.kind === "message" && `${routeThreadKey}:${row.message.id}` === id,
-        );
+        const highlight = readAloudController.getHighlight();
+        const wordStart = highlight?.id === id ? highlight.word.start : null;
+        let index = -1;
+        if (wordStart !== null) {
+          index = rows.findIndex((row) => {
+            if (row.kind !== "message") return false;
+            const group = readAloudGroups.get(row.message.id);
+            return (
+              group !== undefined &&
+              `${routeThreadKey}:${group.groupMessageId}` === id &&
+              wordStart >= group.segmentStart &&
+              wordStart < group.segmentEnd
+            );
+          });
+        }
+        if (index === -1) {
+          index = rows.findIndex(
+            (row) => row.kind === "message" && `${routeThreadKey}:${row.message.id}` === id,
+          );
+        }
         if (index === -1) return false;
         void listRef.current?.scrollToIndex({
           index,
@@ -792,35 +822,48 @@ const ConversationTimeline = memo(function ConversationTimeline({
         });
         return true;
       }),
-    [rows, routeThreadKey, listRef],
+    [rows, readAloudGroups, routeThreadKey, listRef],
   );
   // Read aloud reads only finished replies, as the reply's own button does.
-  const readableText = (messageId: string) => {
+  const readableTarget = (messageId: string) => {
     const row = rows.find(
       (candidate) => candidate.kind === "message" && candidate.message.id === messageId,
     );
-    return row?.kind === "message" &&
-      row.message.role === "assistant" &&
-      !row.message.streaming &&
-      row.message.text.trim()
-      ? row.message.text
-      : null;
+    if (
+      row?.kind !== "message" ||
+      row.message.role !== "assistant" ||
+      row.message.streaming ||
+      !row.message.text.trim()
+    ) {
+      return null;
+    }
+    const group = readAloudGroups.get(messageId);
+    return {
+      id: `${routeThreadKey}:${group?.groupMessageId ?? messageId}`,
+      localMarkdown: row.message.text,
+      markdown: group?.text ?? row.message.text,
+    };
   };
   const readFromHere =
     readAloudSettings.provider === "off"
       ? undefined
       : {
-          canRead: (messageId: string) => readableText(messageId) !== null,
+          canRead: (messageId: string) => readableTarget(messageId) !== null,
           read: (messageId: string, node: Node, offset: number) => {
-            const markdown = readableText(messageId);
-            if (markdown === null) return;
-            const id = `${routeThreadKey}:${messageId}`;
-            const from = readAloudSourceAt(id, markdown, node, offset);
+            const target = readableTarget(messageId);
+            if (target === null) return;
+            const from = readAloudSourceAt(target.id, target.localMarkdown, node, offset);
             void (
               from === null
-                ? readAloudController.start(id, markdown, readAloudSettings)
-                : readAloudController.start(id, markdown, readAloudSettings, from, true)
-            ).then(() => toastReadAloudError(id, gt`Could not read aloud`));
+                ? readAloudController.start(target.id, target.markdown, readAloudSettings)
+                : readAloudController.start(
+                    target.id,
+                    target.markdown,
+                    readAloudSettings,
+                    from,
+                    true,
+                  )
+            ).then(() => toastReadAloudError(target.id, gt`Could not read aloud`));
           },
         };
   const matchedApprovalRequestIds = new Set<string>();
@@ -1352,6 +1395,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     canOperateThread,
     onRespondToApproval,
     citationRequest: readyCitationRequest,
+    readAloudGroups,
     onReplyToResponse,
     listRef,
     timestampFormat,

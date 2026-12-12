@@ -652,7 +652,22 @@ it.effect("serves a thread's latest reply only once it is a finished assistant m
     expect(yield* latestReply([items[0]!, reply("Done. Tests pass.", false, 1)])).toEqual({
       text: "Done. Tests pass.",
     });
-    expect(yield* latestReply([items[2]!, reply("Still writ", true, 3)])).toEqual({ text: null });
+    expect(
+      yield* latestReply([
+        decodeTurnItemSync({
+          ...reply("Staging desktop update.", false, 2),
+          runId: "run-2",
+          phase: "final_answer",
+        }),
+        decodeTurnItemSync({
+          ...reply("Desktop update staged.", false, 3),
+          runId: "run-2",
+        }),
+      ]),
+    ).toEqual({
+      text: "Staging desktop update.\n\nDesktop update staged.",
+    });
+    expect(yield* latestReply([items[2]!, reply("Still writ", true, 4)])).toEqual({ text: null });
   }),
 );
 

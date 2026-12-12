@@ -50,6 +50,9 @@ export function ReadAloudMarkdownText(
     readonly readAloud: {
       readonly id: string;
       readonly markdown: string;
+      readonly fullMarkdown?: string | undefined;
+      readonly segmentStart?: number | undefined;
+      readonly segmentEnd?: number | undefined;
       readonly readable: boolean;
     };
   },
@@ -64,7 +67,30 @@ export function ReadAloudMarkdownText(
   const { themeAppearance, mathRenderingEnabled: math } = useAppearancePreferences();
   const [shown, setShown] = useState<RenderedTextChangeEvent | null>(null);
   const container = useRef<ViewInstance>(null);
-  const ranges = highlight && shown ? locator(readAloud.markdown, shown, math)(highlight) : null;
+  const segmentStart = readAloud.segmentStart ?? 0;
+  const segmentEnd = readAloud.segmentEnd ?? Number.POSITIVE_INFINITY;
+  const localHighlight =
+    highlight &&
+    ((highlight.word.start >= segmentStart && highlight.word.start < segmentEnd) ||
+      (highlight.block.start < segmentEnd && highlight.block.end > segmentStart))
+      ? segmentStart === 0
+        ? highlight
+        : {
+            ...highlight,
+            block: {
+              ...highlight.block,
+              start: Math.max(0, highlight.block.start - segmentStart),
+              end: Math.max(0, highlight.block.end - segmentStart),
+            },
+            word: {
+              ...highlight.word,
+              start: Math.max(0, highlight.word.start - segmentStart),
+              end: Math.max(0, highlight.word.end - segmentStart),
+            },
+          }
+      : null;
+  const ranges =
+    localHighlight && shown ? locator(readAloud.markdown, shown, math)(localHighlight) : null;
   // Code blocks and tables are tinted whole, so only the paragraph tint marks them.
   const opaque = shown?.blocks.find(
     (block) =>
@@ -102,8 +128,8 @@ export function ReadAloudMarkdownText(
                 const moved = !place
                   ? null
                   : place.word
-                    ? readAloudController.seek(readAloud.id, place.from)
-                    : readAloudController.jump(readAloud.id, place.from);
+                    ? readAloudController.seek(readAloud.id, segmentStart + place.from)
+                    : readAloudController.jump(readAloud.id, segmentStart + place.from);
                 void moved?.then(() => alertReadAloudError(readAloud.id, gt`Could not read aloud`));
               }
             : undefined
@@ -111,17 +137,18 @@ export function ReadAloudMarkdownText(
         onReadFromSelection={
           readAloud.readable && settings.provider !== "off" && shown
             ? (selection) => {
+                const fullMarkdown = readAloud.fullMarkdown ?? readAloud.markdown;
                 const from = readAloudSelectionSource(readAloud.markdown, shown, selection, {
                   math,
                 });
                 void (
                   from === null
-                    ? readAloudController.start(readAloud.id, readAloud.markdown, settings)
+                    ? readAloudController.start(readAloud.id, fullMarkdown, settings)
                     : readAloudController.start(
                         readAloud.id,
-                        readAloud.markdown,
+                        fullMarkdown,
                         settings,
-                        from,
+                        segmentStart + from,
                         true,
                       )
                 ).then(() => alertReadAloudError(readAloud.id, gt`Could not read aloud`));

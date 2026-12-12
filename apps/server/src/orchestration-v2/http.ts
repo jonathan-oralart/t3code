@@ -6,6 +6,7 @@ import {
   type OrchestrationProjectShell,
 } from "@t3tools/contracts";
 import { dedupeHistoryPageBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
+import { latestReadableAssistantReplyFromItems } from "@t3tools/shared/read-aloud";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -396,8 +397,8 @@ export const layer = HttpApiBuilder.group(
           const page = yield* threadManagement
             .getTimelinePage(args.params.threadId, {
               beforePosition: Number.POSITIVE_INFINITY,
-              limit: 1,
-              view: "messages",
+              limit: 40,
+              view: "activity",
             })
             .pipe(
               traceLocalHandlerWork,
@@ -412,12 +413,12 @@ export const layer = HttpApiBuilder.group(
                 }),
               ),
             );
-          const item = page.items.at(-1)?.item;
+          const latest = latestReadableAssistantReplyFromItems(
+            page.items.map((entry) => entry.item),
+            { requireLatestMessageFinished: true },
+          );
           return {
-            text:
-              item?.type === "assistant_message" && !item.streaming && item.text.trim()
-                ? item.text
-                : null,
+            text: latest?.text ?? null,
           };
         }),
       );
