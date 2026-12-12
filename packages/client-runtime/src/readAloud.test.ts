@@ -851,7 +851,8 @@ it("steps backward and forward by line/sentence using in-chunk seek or restart",
   }
 });
 
-it("offers speeds up to 2x and caps provider-synthesized speed at maxProviderSpeed", () => {
+it("offers speeds from 1x up to 2x and caps provider-synthesized speed at maxProviderSpeed", () => {
+  expect(READ_ALOUD_SPEEDS[0]).toBe(1);
   expect(READ_ALOUD_SPEEDS.at(-1)).toBe(2);
   const capped = {
     ...EMPTY_SPEECH_SYNTHESIS_CATALOG,
