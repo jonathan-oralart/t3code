@@ -463,9 +463,15 @@ it.effect.each(["xai", "openrouter"] as const)(
           apiKeyProvider: provider,
           defaultModel: provider === "xai" ? "grok-tts" : "qwen/qwen-audio-3.0-tts-flash",
           speedAppliedByProvider: provider !== "openrouter",
+          ...(provider === "xai" ? { maxProviderSpeed: 1.5 } : {}),
           supportsModelSelection: true,
           supportsVoiceSelection: true,
         });
+        if (provider === "xai") {
+          upstream.mockClear();
+          yield* synthesize(provider, { ...request, speed: 2 });
+          expect(JSON.parse(String(upstream.mock.calls[0]?.[1]?.body)).speed).toBe(1.5);
+        }
         expect(catalog.models).toEqual(
           provider === "xai"
             ? [{ id: "grok-tts", name: "Grok TTS", voices: ["reader"] }]
