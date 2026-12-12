@@ -211,6 +211,10 @@ function timeSpanWords(
   let next = 0;
   let untimed: Array<{ readonly start: number; readonly end: number }> = [];
   let previousEnd = audio.startSeconds;
+  let alignedDuration = 0;
+  let alignedChars = 0;
+  let prevAlignedDuration = 0;
+  let prevAlignedChars = 0;
   const spread = (until: number) => {
     if (untimed.length) out.push(...estimateWords(text, untimed, previousEnd, until));
     untimed = [];
@@ -228,8 +232,31 @@ function timeSpanWords(
     spread(startSeconds);
     const endSeconds = audio.startSeconds + last.endSeconds;
     out.push({ ...word, startSeconds, endSeconds });
+    prevAlignedDuration = alignedDuration;
+    prevAlignedChars = alignedChars;
+    alignedDuration += Math.max(0, endSeconds - startSeconds);
+    alignedChars += Math.max(1, word.end - word.start);
     previousEnd = endSeconds;
   });
+  // MMS has no trailing wildcard after the final aligned word, so trailing untimed tokens (such as
+  // mixed hashes or non-Latin words) cause the last aligned word to stretch to the end of the PCM.
+  if (
+    untimed.length > 0 &&
+    out.length > 0 &&
+    untimed.some((word) => /[\p{L}\p{N}]/u.test(text.slice(word.start, word.end)))
+  ) {
+    const lastAligned = out[out.length - 1]!;
+    const secPerChar =
+      prevAlignedChars > 0
+        ? Math.min(0.12, Math.max(0.04, prevAlignedDuration / prevAlignedChars))
+        : 0.07;
+    const maxDuration = Math.max(0.15, (lastAligned.end - lastAligned.start) * secPerChar * 1.25);
+    const cappedEnd = lastAligned.startSeconds + maxDuration;
+    if (lastAligned.endSeconds > cappedEnd) {
+      out[out.length - 1] = { ...lastAligned, endSeconds: cappedEnd };
+      previousEnd = cappedEnd;
+    }
+  }
   spread(audio.endSeconds);
   return out;
 }

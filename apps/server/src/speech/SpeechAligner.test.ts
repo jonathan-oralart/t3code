@@ -184,6 +184,37 @@ it.effect(
   },
 );
 
+it.effect(
+  "caps a stretched final aligned word so a trailing untimed token gets its own window",
+  () => {
+    const fake = setup({
+      installed: true,
+      aligned: [
+        [
+          ["twojaw", 0.2, 0.56],
+          ["preprep", 0.64, 5.42],
+        ],
+      ],
+    });
+    return Effect.gen(function* () {
+      const aligner = yield* SpeechAligner.SpeechAligner;
+      const text = "two-jaw pre-prep (5bf42fa6b).";
+      const session = (yield* aligner.session(text, "en"))!;
+      yield* session.push({
+        pcm: silence(5.44),
+        rate: RATE,
+        startSeconds: 0,
+        span: { start: 0, end: text.length },
+      });
+      const words = yield* session.finish;
+      expect(spoken(text, words)).toEqual(["two-jaw", "pre-prep", "(5bf42fa6b)."]);
+      expect(words[1]!.endSeconds - words[1]!.startSeconds).toBeLessThan(0.8);
+      expect(words[2]!.startSeconds).toBeCloseTo(words[1]!.endSeconds, 6);
+      expect(words[2]!.endSeconds - words[2]!.startSeconds).toBeGreaterThan(3.5);
+    }).pipe(Effect.provide(fake.layer));
+  },
+);
+
 it.effect("estimates a stretch's words when alignment fails", () => {
   const fake = setup({
     installed: true,

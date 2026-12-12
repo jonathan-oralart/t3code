@@ -90,6 +90,42 @@ it("reads shortcut symbols as key names, leaving arrows in prose to the voice", 
   );
 });
 
+it("reads git commit hashes as commit plus 3 chars and cues the displayed hash", () => {
+  const markdown =
+    "1. New order + two-jaw pre-prep (`5bf42fa6b`)\n2. Landed commit `7b21b18b7` and 5bf42fa6b, ignoring #3b82f6, deadbeef, 1234567, and 5bf42fa6-1234-5678-9abc-def012345678.";
+  const speech = readAloudSpeech(markdown, true);
+  expect(speech.text).toBe(
+    "New order + two-jaw pre-prep (commit 5bf).\nLanded commit 7b2 and commit 5bf, ignoring #3b82f6, deadbeef, 1234567, and 5bf42fa6-1234-5678-9abc-def012345678.",
+  );
+  const openCommit = speech.text.indexOf("(commit");
+  const commitPos = readAloudPosition(speech, openCommit, openCommit + "(commit".length);
+  expect(commitPos?.word.cue).toEqual({ text: "(5bf42fa6b", occurrence: 0 });
+  expect(commitPos?.block.last).toEqual({ text: "5bf42fa6b)", occurrence: 0 });
+  const shortHash = speech.text.indexOf("5bf).");
+  expect(readAloudPosition(speech, shortHash, shortHash + "5bf).".length)?.word.cue).toEqual({
+    text: "5bf42fa6b)",
+    occurrence: 0,
+  });
+  // Repeated commit hashes in the same block keep distinct occurrence indices.
+  const dup = readAloudSpeech("Compare `5bf42fa6b` and `5bf42fa6b`.", true);
+  expect(dup.text).toBe("Compare commit 5bf and commit 5bf.");
+  const firstShort = dup.text.indexOf("5bf");
+  const secondCommit = dup.text.lastIndexOf("commit");
+  const secondShort = dup.text.lastIndexOf("5bf.");
+  expect(readAloudPosition(dup, firstShort, firstShort + 3)?.word.cue).toEqual({
+    text: "5bf42fa6b",
+    occurrence: 0,
+  });
+  expect(readAloudPosition(dup, secondCommit, secondCommit + "commit".length)?.word.cue).toEqual({
+    text: "5bf42fa6b",
+    occurrence: 1,
+  });
+  expect(readAloudPosition(dup, secondShort, secondShort + "5bf.".length)?.word.cue).toEqual({
+    text: "5bf42fa6b.",
+    occurrence: 0,
+  });
+});
+
 it("reads emoji by the names it is given, mapped back to the emoji", () => {
   const markdown = "Done 🎉, all pass 👍.";
   const names: Record<string, string> = { "🎉": "party popper", "👍": "thumbs up" };

@@ -39,6 +39,13 @@ export interface ReadAloudBlock {
   readonly sourceEnd: number;
 }
 
+interface ReadAloudNamed {
+  readonly start: number;
+  readonly end: number;
+  /** Displayed text when the spoken words rewrite a span that renderers still show as text. */
+  readonly shown?: string;
+}
+
 export interface ReadAloudSpeech {
   readonly text: string;
   /** The markdown offset of each UTF-16 unit of `text`, or -1 for punctuation added for speech. */
@@ -48,9 +55,9 @@ export interface ReadAloudSpeech {
   readonly formulas: ReadonlyArray<{ readonly start: number; readonly end: number }>;
   /**
    * Markdown ranges of what is read as words no renderer shows: symbols read as names, such as
-   * emoji and key glyphs, and the opening mark of a file's path, where its added words sit.
+   * emoji and key glyphs, rewritten commit hashes, and the opening mark of a file's path.
    */
-  readonly named: ReadonlyArray<{ readonly start: number; readonly end: number }>;
+  readonly named: ReadonlyArray<ReadAloudNamed>;
 }
 
 type Run = { text: string; sources: number[] };
@@ -210,6 +217,46 @@ const KEY_NAMES: Record<string, string> = {
 const KEYS = /[⌘⌥⇧⌃]+[↑↓←→]?|[⎋⏎↵⌫⌦⇥]/gu;
 const sayKeys = (keys: string) => Array.from(keys, (key) => KEY_NAMES[key]).join(" ");
 
+// Git commit SHAs (7-40 lowercase hex chars with both digits and a-f, excluding pure numbers,
+// hex words, 6-char CSS colors, UUID segments, and paths).
+const COMMIT_HASH = /^(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}$/;
+const TEXT_COMMIT_HASH =
+  /(?<![\p{L}\p{N}_#/.:-])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\p{L}\p{N}_/:-]|\.[a-zA-Z0-9])/gu;
+const PRECEDED_BY_COMMIT = /\bcommits?\s+$/i;
+
+function spokenCommit(hash: string, precededByCommit: boolean) {
+  const short = hash.slice(0, 3);
+  return precededByCommit ? short : `commit ${short}`;
+}
+
+function sayCommits(run: Run, preceding: string, named: Array<ReadAloudNamed>): Run {
+  const parts: Run[] = [];
+  let from = 0;
+  for (const match of run.text.matchAll(TEXT_COMMIT_HASH)) {
+    const hash = match[0];
+    const before = `${preceding}${run.text.slice(0, match.index)}`;
+    const said = spokenCommit(hash, PRECEDED_BY_COMMIT.test(before));
+    const sources = run.sources.slice(match.index, match.index + hash.length);
+    const shown = sources.filter((source) => source !== ADDED);
+    if (shown.length)
+      named.push({ start: Math.min(...shown), end: Math.max(...shown) + 1, shown: hash });
+    parts.push(
+      { text: run.text.slice(from, match.index), sources: run.sources.slice(from, match.index) },
+      {
+        text: said,
+        sources: Array.from(
+          said,
+          (_, index) => sources[Math.floor((index * sources.length) / said.length)] ?? ADDED,
+        ),
+      },
+    );
+    from = match.index + hash.length;
+  }
+  if (!parts.length) return run;
+  parts.push({ text: run.text.slice(from), sources: run.sources.slice(from) });
+  return concat(parts);
+}
+
 /** A file as it is said: its name, then the lines a chip shows after it. */
 interface SpokenFile {
   readonly name: string;
@@ -311,7 +358,7 @@ export function readAloudSpeech(
   const sources: number[] = [];
   const blocks: ReadAloudBlock[] = [];
   const formulas: Array<{ start: number; end: number }> = [];
-  const named: Array<{ start: number; end: number }> = [];
+  const named: Array<ReadAloudNamed> = [];
   // The formula's words, noting where it is when they replace what the reply shows.
   const formula = (tex: string, node: Positioned) => {
     const spoken = speakMath?.(tex);
@@ -392,7 +439,13 @@ export function readAloudSpeech(
     });
     return run;
   };
-  const inline = (node: RootContent): Run => {
+  const sayCommit = (hash: string, node: Positioned, precededByCommit: boolean): Run => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start !== undefined && end !== undefined) named.push({ start, end, shown: hash });
+    return spread(spokenCommit(hash, precededByCommit), node);
+  };
+  const inline = (node: RootContent, preceding = ""): Run => {
     if (node.type === "break") return added("\n");
     if (node.type === "html" || node.type === "image" || node.type === "imageReference")
       return added("");
@@ -402,6 +455,8 @@ export function readAloudSpeech(
       const path = inlineCodeFilePathCandidate(node.value);
       const file = path ? spokenFile(path) : undefined;
       if (file) return sayFile(file, node);
+      if (COMMIT_HASH.test(node.value))
+        return sayCommit(node.value, node, PRECEDED_BY_COMMIT.test(preceding));
     }
     if (node.type === "link") {
       const label = nodeText(node);
@@ -411,9 +466,20 @@ export function readAloudSpeech(
         WEB_URL.test(node.url) && [label, `http://${label}`, `https://${label}`].includes(node.url);
       if (bare) return padded(spread(spokenUrl(node.url), node));
     }
-    if ("children" in node) return concat(node.children.map(inline));
+    if ("children" in node) {
+      const runs: Run[] = [];
+      let tail = preceding;
+      for (const child of node.children) {
+        const run = inline(child, tail);
+        runs.push(run);
+        tail = (tail + run.text).slice(-16);
+      }
+      return concat(runs);
+    }
     if (node.type === "text" || node.type === "inlineCode") {
-      const keys = sayAs(located(markdown, node.value, node), KEYS, sayKeys, named);
+      const base = located(markdown, node.value, node);
+      const withCommits = node.type === "text" ? sayCommits(base, preceding, named) : base;
+      const keys = sayAs(withCommits, KEYS, sayKeys, named);
       const emoji = words.emoji;
       return node.type === "text" && emoji ? sayAs(keys, EMOJI, emoji, named) : keys;
     }
@@ -570,21 +636,47 @@ export function readAloudPosition(
     (entry) => spokenStart >= entry.spokenStart && spokenStart < entry.spokenEnd,
   );
   if (!block) return null;
-  // A rendered formula or a named symbol is no text a renderer can search, so cues leave it out.
-  const hidden = [...speech.formulas, ...speech.named];
-  const shownAt = (index: number) => {
-    const source = speech.sources[index] ?? ADDED;
-    return source !== ADDED && !hidden.some((range) => source >= range.start && source < range.end);
+  // A rendered formula or a named symbol is no text a renderer can search, so cues leave it out;
+  // a rewritten span that still shows as text (such as a commit hash) cues its displayed text.
+  const isFormula = (source: number) =>
+    speech.formulas.some((range) => source >= range.start && source < range.end);
+  const namedAt = (source: number) =>
+    speech.named.find((range) => source >= range.start && source < range.end);
+  const namedIn = (start: number, end: number) => {
+    const entries = new Set<ReadAloudNamed>();
+    for (let index = start; index < end; index++) {
+      const source = speech.sources[index] ?? ADDED;
+      if (source === ADDED) continue;
+      const entry = namedAt(source);
+      if (entry) entries.add(entry);
+    }
+    return entries;
   };
-  const shown = (start: number, end: number) => {
+  const shown = (start: number, end: number, skip?: ReadonlySet<ReadAloudNamed>) => {
     let result = "";
-    for (let index = start; index < end; index++) if (shownAt(index)) result += speech.text[index];
+    const emitted = new Set<ReadAloudNamed>();
+    for (let index = start; index < end; index++) {
+      const source = speech.sources[index] ?? ADDED;
+      if (source === ADDED || isFormula(source)) continue;
+      const entry = namedAt(source);
+      if (entry) {
+        if (entry.shown && !skip?.has(entry) && !emitted.has(entry)) {
+          emitted.add(entry);
+          result += entry.shown;
+        }
+        continue;
+      }
+      result += speech.text[index];
+    }
     return result;
   };
   const cue = (start: number, end: number) => {
     const text = shown(start, end);
     return text
-      ? { text, occurrence: occurrences(shown(block.spokenStart, start), text) }
+      ? {
+          text,
+          occurrence: occurrences(shown(block.spokenStart, start, namedIn(start, end)), text),
+        }
       : undefined;
   };
   // The block's outermost words with shown text, past any formula at either end. A mark the reply
