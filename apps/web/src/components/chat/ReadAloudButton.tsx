@@ -6,6 +6,7 @@ import { getClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { m } from "../../i18n/messages";
 import { readThreadVisibleTurnItems } from "../../state/entities";
 import { readAloudButtonAction } from "@t3tools/client-runtime/read-aloud";
+import { latestReadableAssistantReplyFromItems } from "@t3tools/shared/read-aloud";
 import { readAloudController, warmReadAloud } from "../../speech/readAloud";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -22,13 +23,7 @@ export function toastReadAloudError(id: string, title: string) {
 export function latestReadableAssistantReply(
   visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
 ): { readonly messageId: string; readonly text: string } | null {
-  for (let index = visibleTurnItems.length - 1; index >= 0; index -= 1) {
-    const item = visibleTurnItems[index]?.item;
-    if (item?.type === "assistant_message" && !item.streaming && item.text.trim().length > 0) {
-      return { messageId: item.messageId, text: item.text };
-    }
-  }
-  return null;
+  return latestReadableAssistantReplyFromItems(visibleTurnItems.map((entry) => entry.item));
 }
 
 /** Toggles read aloud for the latest finished assistant reply in the open thread. */

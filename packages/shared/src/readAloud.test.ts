@@ -1,5 +1,8 @@
 import { expect, it } from "vite-plus/test";
 import {
+  collectContiguousReadAloudGroups,
+  joinReadAloudSegments,
+  latestReadableAssistantReplyFromItems,
   readAloudPosition,
   readAloudShownText,
   readAloudSourceAtShown,
@@ -469,4 +472,174 @@ it("steps backward and forward across lines and sentences", () => {
   expect(readAloudStepStart(text, text.indexOf("First"), -1)).toBe(0);
   expect(readAloudStepStart(text, 3, -1)).toBe(0);
   expect(readAloudStepStart(text, text.indexOf("Final"), 1)).toBeUndefined();
+});
+
+it("joins contiguous finished assistant rows in the same run into one read-aloud group", () => {
+  const joined = joinReadAloudSegments([
+    { id: "m1", text: "First update." },
+    { id: "m2", text: "\n\nSecond update." },
+  ]);
+  expect(joined.text).toBe("First update.\n\n\n\nSecond update.");
+  expect(joined.segments.map((segment) => joined.text.slice(segment.start, segment.end))).toEqual([
+    "First update.",
+    "\n\nSecond update.",
+  ]);
+
+  type Row =
+    | { kind: "work" }
+    | {
+        kind: "assistant";
+        id: string;
+        text: string;
+        runId: string | null;
+        streaming?: boolean;
+        isTerminal: boolean;
+      };
+  const rows: ReadonlyArray<Row> = [
+    { kind: "assistant", id: "a1", text: "Staging update now.", runId: "r1", isTerminal: false },
+    { kind: "assistant", id: "a2", text: "\n\nUpdate staged.", runId: "r1", isTerminal: true },
+    { kind: "work" },
+    { kind: "assistant", id: "b1", text: "Before divider.", runId: "r2", isTerminal: false },
+    { kind: "work" },
+    { kind: "assistant", id: "b2", text: "After divider.", runId: "r2", isTerminal: true },
+  ];
+  const groups = collectContiguousReadAloudGroups(rows, (row) =>
+    row.kind === "assistant"
+      ? {
+          messageId: row.id,
+          text: row.text,
+          runId: row.runId,
+          streaming: Boolean(row.streaming),
+          isTerminal: row.isTerminal,
+        }
+      : null,
+  );
+  expect(groups.get("a1")).toEqual({
+    groupMessageId: "a2",
+    text: "Staging update now.\n\n\n\nUpdate staged.",
+    segmentStart: 0,
+    segmentEnd: "Staging update now.".length,
+    readable: true,
+  });
+  expect(groups.get("a2")).toEqual({
+    groupMessageId: "a2",
+    text: "Staging update now.\n\n\n\nUpdate staged.",
+    segmentStart: "Staging update now.\n\n".length,
+    segmentEnd: "Staging update now.\n\n\n\nUpdate staged.".length,
+    readable: true,
+  });
+  expect(groups.get("b2")).toEqual({
+    groupMessageId: "b2",
+    text: "After divider.",
+    segmentStart: 0,
+    segmentEnd: "After divider.".length,
+    readable: true,
+  });
+});
+
+it("includes preceding retained same-run assistant replies in latestReadableAssistantReplyFromItems", () => {
+  const base = {
+    threadId: "t1",
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    parentItemId: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    completedAt: "2026-01-01T00:00:00.000Z",
+  } as const;
+  const assistant = (
+    ordinal: number,
+    text: string,
+    extra: {
+      runId?: string | null;
+      phase?: "commentary" | "final_answer";
+      delivery?: "async";
+      streaming?: boolean;
+    } = {},
+  ) =>
+    ({
+      ...base,
+      id: `item-${ordinal}`,
+      runId: extra.runId === undefined ? "run-1" : extra.runId,
+      ordinal,
+      type: "assistant_message",
+      status: extra.streaming ? "running" : "completed",
+      messageId: `msg-${ordinal}`,
+      text,
+      streaming: Boolean(extra.streaming),
+      ...(extra.phase ? { phase: extra.phase } : {}),
+      ...(extra.delivery ? { delivery: extra.delivery } : {}),
+    }) as unknown as Parameters<typeof latestReadableAssistantReplyFromItems>[0][number];
+  const user = (ordinal: number, runId = "run-1") =>
+    ({
+      ...base,
+      id: `item-${ordinal}`,
+      runId,
+      ordinal,
+      type: "user_message",
+      status: "completed",
+      messageId: `msg-${ordinal}`,
+      text: "steer",
+    }) as unknown as Parameters<typeof latestReadableAssistantReplyFromItems>[0][number];
+  const tool = (ordinal: number, toolName: string, runId = "run-1") =>
+    ({
+      ...base,
+      id: `item-${ordinal}`,
+      runId,
+      ordinal,
+      type: "dynamic_tool",
+      status: "completed",
+      toolName,
+      title: toolName,
+    }) as unknown as Parameters<typeof latestReadableAssistantReplyFromItems>[0][number];
+
+  // Two consecutive final replies in the same run (e.g. background task woke the turn).
+  expect(
+    latestReadableAssistantReplyFromItems([
+      assistant(1, "Let me check the files."),
+      tool(2, "read_file"),
+      assistant(3, "Merged and pushed. Staging now.", { phase: "final_answer" }),
+      assistant(4, "\n\nStaged the macOS desktop update."),
+    ]),
+  ).toEqual({
+    messageId: "msg-4",
+    text: "Merged and pushed. Staging now.\n\n\n\nStaged the macOS desktop update.",
+  });
+
+  // Substantive answer followed by housekeeping tool and short sign-off.
+  const substantive = "Detailed summary of all changes made across the workspace. ".repeat(6);
+  expect(
+    latestReadableAssistantReplyFromItems([
+      assistant(1, substantive),
+      tool(2, "watch_pull_request"),
+      assistant(3, "Watching the PR now."),
+    ]),
+  ).toEqual({
+    messageId: "msg-3",
+    text: `${substantive}\n\nWatching the PR now.`,
+  });
+
+  // Never crosses a mid-run user steer.
+  expect(
+    latestReadableAssistantReplyFromItems([
+      assistant(1, "First answer.", { phase: "final_answer" }),
+      user(2),
+      assistant(3, "Second answer."),
+    ]),
+  ).toEqual({
+    messageId: "msg-3",
+    text: "Second answer.",
+  });
+
+  // Prewarm mode returns null while the latest reply is still streaming.
+  expect(
+    latestReadableAssistantReplyFromItems(
+      [
+        assistant(1, "First answer.", { phase: "final_answer" }),
+        assistant(2, "Still writ", { streaming: true }),
+      ],
+      { requireLatestMessageFinished: true },
+    ),
+  ).toBeNull();
 });

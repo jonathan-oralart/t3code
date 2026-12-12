@@ -5,6 +5,10 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { readAloudController } from "../read-aloud/playback";
 import { READ_ALOUD_PREWARM_WINDOW_MS } from "@t3tools/client-runtime/read-aloud";
+import {
+  collectContiguousReadAloudGroups,
+  type ReadAloudReplyGroupEntry,
+} from "@t3tools/shared/read-aloud";
 import { ReadAloudButton } from "../read-aloud/ReadAloudButton";
 import { ReadAloudMarkdownText } from "../read-aloud/ReadAloudMarkdownText";
 import { readAloudFeedScrolled, registerReadAloudFeed } from "../read-aloud/readAloudFollow";
@@ -1446,8 +1450,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   readonly onUseArtifactTemplate?: ((template: CodexArtifactTemplate) => void) | undefined;
   readonly renderImage: MarkdownImageRenderer;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill> | undefined;
-  /** The read-aloud button's id for this reply; its text is `markdown`. */
+  /** The read-aloud button's id for this reply; its text is `markdown` (or `readAloudText` when grouped). */
   readonly readAloudId?: string | undefined;
+  readonly readAloudText?: string | undefined;
+  readonly readAloudSegmentStart?: number | undefined;
+  readonly readAloudSegmentEnd?: number | undefined;
   /** The reply is finished, so a selection in it can be read from. */
   readonly readAloudReadable?: boolean;
 }) {
@@ -1529,6 +1536,9 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
             ? {
                 id: props.readAloudId,
                 markdown: props.markdown,
+                fullMarkdown: props.readAloudText,
+                segmentStart: props.readAloudSegmentStart,
+                segmentEnd: props.readAloudSegmentEnd,
                 readable: props.readAloudReadable ?? false,
               }
             : undefined
@@ -1573,7 +1583,14 @@ function AssistantMarkdownBlocks(props: {
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill> | undefined;
   readonly models: ReturnType<typeof useModelMentions>;
   readonly readAloud?:
-    | { readonly id: string; readonly markdown: string; readonly readable: boolean }
+    | {
+        readonly id: string;
+        readonly markdown: string;
+        readonly fullMarkdown?: string | undefined;
+        readonly segmentStart?: number | undefined;
+        readonly segmentEnd?: number | undefined;
+        readonly readable: boolean;
+      }
     | undefined;
 }) {
   const m = useMessages();
@@ -2125,6 +2142,7 @@ function renderFeedEntry(
     readonly workRowSizing: ReturnType<typeof deriveThreadWorkLogSizing>;
     readonly workGroupScrollPositions: Map<string, ThreadWorkGroupScrollPosition>;
     readonly terminalAssistantMessageIds: ReadonlySet<string>;
+    readonly readAloudGroups: ReadonlyMap<string, ReadAloudReplyGroupEntry>;
     /** The feed's last assistant message, whose read-aloud speech is prewarmed once it settles. */
     readonly latestAssistantMessageId: string | null;
     readonly unsettledTurnId: RunId | null;
@@ -2833,7 +2851,9 @@ function renderFeedEntry(
       return null;
     }
 
-    const readAloudId = `${props.environmentId}:${props.threadId}:${message.id}`;
+    const readAloudGroup = props.readAloudGroups.get(message.id);
+    const readAloudId = `${props.environmentId}:${props.threadId}:${readAloudGroup?.groupMessageId ?? message.id}`;
+    const readAloudText = readAloudGroup?.text ?? renderedText;
     const enterAnimated = isFreshTimestamp(message.createdAt);
     return (
       <Animated.View
@@ -2859,7 +2879,10 @@ function renderFeedEntry(
               renderImage={props.renderMarkdownImage}
               skills={props.skills}
               readAloudId={readAloudId}
-              readAloudReadable={showAssistantMeta}
+              readAloudText={readAloudText}
+              readAloudSegmentStart={readAloudGroup?.segmentStart}
+              readAloudSegmentEnd={readAloudGroup?.segmentEnd}
+              readAloudReadable={readAloudGroup?.readable ?? showAssistantMeta}
             />
           </MarkdownImageAvailableWidthContext>
         ) : null}
@@ -2897,7 +2920,7 @@ function renderFeedEntry(
             ) : null}
             <ReadAloudButton
               id={readAloudId}
-              text={renderedText}
+              text={readAloudText}
               prewarm={
                 message.id === props.latestAssistantMessageId &&
                 isRecentTimestamp(message.updatedAt, READ_ALOUD_PREWARM_WINDOW_MS)
@@ -4493,6 +4516,19 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
     return null;
   })();
+  const readAloudGroups = collectContiguousReadAloudGroups(groupedFeed, (entry) => {
+    if (entry.type !== "message" || entry.message.role !== "assistant") return null;
+    const { message } = entry;
+    const assistantTurnStillInProgress =
+      unsettledTurnId !== null && message.runId === unsettledTurnId;
+    return {
+      messageId: message.id,
+      text: resolveUserMessagePresentation(message).text,
+      runId: message.runId ?? null,
+      streaming: Boolean(message.streaming) || assistantTurnStillInProgress,
+      isTerminal: terminalAssistantMessageIds.has(message.id),
+    };
+  });
   // An interrupted run unfolds; a run that is no longer latest folds back.
   const [previousLatestRun, setPreviousLatestRun] = useState(props.latestRun);
   if (previousLatestRun !== props.latestRun) {
@@ -4923,6 +4959,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             workRowSizing,
             workGroupScrollPositions,
             terminalAssistantMessageIds,
+            readAloudGroups,
             latestAssistantMessageId,
             unsettledTurnId,
             compactionLabelsByEntryId,

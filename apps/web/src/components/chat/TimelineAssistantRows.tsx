@@ -41,7 +41,15 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     row.projectedItem?.item.id,
   );
   const text = liveText ?? row.message.text;
-  const readAloudId = `${ctx.routeThreadKey}:${row.message.id}`;
+  const readAloudGroup = ctx.readAloudGroups.get(row.message.id);
+  const readAloudId = `${ctx.routeThreadKey}:${readAloudGroup?.groupMessageId ?? row.message.id}`;
+  const readAloudSegment = readAloudGroup
+    ? {
+        start: readAloudGroup.segmentStart,
+        end: readAloudGroup.segmentEnd,
+        markdown: text,
+      }
+    : undefined;
   const messageText =
     !row.message.streaming && !row.suppressEmptyResponse && text.trim().length === 0
       ? gt`(empty response)`
@@ -53,7 +61,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
         <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
         <div
           data-thread-find-text="true"
-          ref={readAloudHighlightRoot(readAloudId)}
+          ref={readAloudHighlightRoot(readAloudId, readAloudSegment)}
           onMouseMove={(event) => hoverReadAloudWord(readAloudId, event.nativeEvent)}
           onMouseLeave={() => clearReadAloudHover(readAloudId)}
           onClick={(event) => {
@@ -260,7 +268,10 @@ function AssistantMessageMeta({
         <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
       ) : null}
       {!copyStreaming && message.text?.trim() && (
-        <ReadAloudButton id={`${ctx.routeThreadKey}:${message.id}`} text={message.text} />
+        <ReadAloudButton
+          id={`${ctx.routeThreadKey}:${ctx.readAloudGroups.get(message.id)?.groupMessageId ?? message.id}`}
+          text={ctx.readAloudGroups.get(message.id)?.text ?? message.text}
+        />
       )}
       {!message.streaming && (
         <SharedTooltipTrigger
