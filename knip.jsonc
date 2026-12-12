@@ -41,6 +41,7 @@
         // e2e loads its config and the scenarios by path, and starts the app script.
         "e2e.config.ts",
         "prove-scenario.ts",
+        "read-aloud-compare.ts",
         "scenarios/*.ts",
         "setup-worktree.ts",
         "sign-macos.ts",

@@ -352,7 +352,7 @@ function encodeCommit(final: boolean): Uint8Array {
   return encodeInt(4, final ? 1 : 2);
 }
 
-export function encodeWisprFlowInitRequest(input: {
+function encodeWisprFlowInitRequest(input: {
   readonly userId: string;
   readonly languages: readonly number[];
   readonly dictionary: readonly string[];
