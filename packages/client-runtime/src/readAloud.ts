@@ -7,6 +7,8 @@ import {
   type ThreadId,
   type ReadAloudSettings,
   type SpeechSynthesisCatalog,
+  type SpeechSynthesisDebugDumpResult,
+  type SpeechSynthesisDebugInfo,
   type SpeechSynthesisLevel,
   type SpeechSynthesisTimings,
   type SpeechSynthesisWord,
@@ -19,6 +21,7 @@ import type { Atom, AtomRegistry } from "effect/reactivity";
 import type { PreparedConnection } from "./connection/model.ts";
 import type { EnvironmentShellState } from "./state/shell.ts";
 import {
+  dumpSpeechSynthesisDebug,
   getSpeechSynthesisModels,
   getSpeechSynthesisTimings,
   getThreadLatestReply,
@@ -106,6 +109,44 @@ export function createReadAloudWarmup(
 /** A word as UTF-16 offsets in the text a playback speaks. */
 export type SpokenWord = { readonly start: number; readonly end: number };
 
+/** Live timing & audio-clock snapshot exposed by a player for the read-aloud debug HUD. */
+export type ReadAloudPlaybackDebugSnapshot = {
+  readonly clock: PlaybackClock;
+  readonly opensAt: number;
+  readonly audioElementCurrentTime?: number;
+  readonly readyState?: number;
+  readonly bufferedEnd?: number;
+  readonly words: ReadonlyArray<SpeechSynthesisWord>;
+  readonly currentIndex: number;
+  readonly estimated: boolean;
+  readonly timingsDone: boolean;
+  readonly durationSeconds?: number;
+  readonly serverDebug: SpeechSynthesisDebugInfo | null;
+};
+
+export type ReadAloudDebugEvent = {
+  readonly atMs: number;
+  readonly kind: "state" | "word" | "seek" | "speed" | "timings";
+  readonly detail: string;
+};
+
+export type ReadAloudControllerDebugSnapshot = {
+  readonly state: ReadAloudState;
+  readonly reading: {
+    readonly id: string;
+    readonly markdown: string;
+    readonly settings: ReadAloudSettings;
+    readonly speechText: string;
+  } | null;
+  readonly chunkStart: number;
+  readonly chunkFrom: number;
+  readonly chunkEnd: number;
+  readonly spokenAt: number;
+  readonly highlight: ReadAloudHighlight | null;
+  readonly playback: ReadAloudPlaybackDebugSnapshot | null;
+  readonly events: ReadonlyArray<ReadAloudDebugEvent>;
+};
+
 export type SpeechPlayback = {
   play: () => Promise<void>;
   pause: () => void;
@@ -121,6 +162,16 @@ export type SpeechPlayback = {
   setSpeed?: (speed: number) => void;
   /** Reports how loud what plays is, from 0 to 1, while it plays; returns the unsubscribe. */
   levels?: (listener: (level: number) => void) => () => void;
+  /** Live playback & timing diagnostics for the debug HUD. */
+  debug?: () => ReadAloudPlaybackDebugSnapshot | null;
+  /** Fetches server debug metadata if not yet loaded (e.g. when HUD opens mid-playback). */
+  fetchDebug?: () => void;
+  /** Saves audio, timings, and client snapshot to disk on the environment. */
+  dumpDebug?: (input: {
+    readonly note?: string;
+    readonly flaggedSeconds?: number;
+    readonly clientSnapshot?: unknown;
+  }) => Promise<SpeechSynthesisDebugDumpResult | null>;
 };
 
 /** What a read-aloud message is reading now, for clients to highlight. */
@@ -201,15 +252,21 @@ export function createTimedWords(input: {
     after: number,
     levelsAfter: number | undefined,
     signal: AbortSignal,
+    includeDebug?: boolean,
   ) => Promise<SpeechSynthesisTimings>;
   readonly clock: () => PlaybackClock;
   readonly levels?: boolean;
+  readonly includeDebug?: () => boolean;
 }) {
   const loading = new AbortController();
   const listeners = new Set<(word: SpokenWord | null) => void>();
   let words: ReadonlyArray<SpeechSynthesisWord> = [];
   const levels: SpeechSynthesisLevel[] = [];
   let estimated = false;
+  let timingsDone = false;
+  let durationSeconds: number | undefined;
+  let serverDebug: SpeechSynthesisDebugInfo | null = null;
+  let debugFetchInFlight = false;
   let current = -1;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const refresh = () => {
@@ -244,10 +301,14 @@ export function createTimedWords(input: {
         received.length,
         input.levels ? levels.length : undefined,
         loading.signal,
+        input.includeDebug?.() ? true : undefined,
       );
       received.push(...timings.words);
       levels.push(...(timings.levels ?? []));
       words = received;
+      if (timings.debug) serverDebug = timings.debug;
+      if (timings.durationSeconds !== undefined) durationSeconds = timings.durationSeconds;
+      if (timings.done) timingsDone = true;
       if (timings.done && words.length === 0 && timings.durationSeconds) {
         words = estimateWordTimings(input.text, timings.durationSeconds);
         estimated = true;
@@ -266,6 +327,27 @@ export function createTimedWords(input: {
       };
     },
     refresh,
+    getDebugState: () => ({
+      words,
+      currentIndex: current,
+      estimated,
+      timingsDone,
+      ...(durationSeconds === undefined ? {} : { durationSeconds }),
+      serverDebug,
+    }),
+    fetchDebug: () => {
+      if (serverDebug || debugFetchInFlight || loading.signal.aborted) return;
+      debugFetchInFlight = true;
+      void input
+        .load(words.length, undefined, loading.signal, true)
+        .then((timings) => {
+          if (timings.debug) serverDebug = timings.debug;
+        })
+        .catch(() => {})
+        .finally(() => {
+          debugFetchInFlight = false;
+        });
+    },
     /**
      * Reports the measured loudness at the playing position each meter interval, smoothed as a
      * player measuring its own audio would; returns the way to stop.
@@ -448,6 +530,7 @@ export function createEnvironmentReadAloud(options: {
       const synthesizedSpeed = speechSpeedAppliedByProvider(catalog, model) ? settings.speed : 1;
       return {
         url,
+        token,
         cached,
         rate: (speed: number) => speed / synthesizedSpeed,
         /** The audio from `seconds` on, for players that cannot seek a stream of unknown length. */
@@ -457,14 +540,35 @@ export function createEnvironmentReadAloud(options: {
           return at.toString();
         },
         /** Follows the speech's word timings, and with `levels` its loudness, on `clock`. */
-        timedWords: (clock: () => PlaybackClock, levels: boolean) =>
+        timedWords: (clock: () => PlaybackClock, levels: boolean, includeDebug?: () => boolean) =>
           createTimedWords({
             text,
-            load: (after, levelsAfter, loading) =>
-              options.run(getSpeechSynthesisTimings(prepared, token, after, levelsAfter), loading),
+            load: (after, levelsAfter, loading, debug) =>
+              options.run(
+                getSpeechSynthesisTimings(prepared, token, after, levelsAfter, debug),
+                loading,
+              ),
             clock,
             levels,
+            ...(includeDebug ? { includeDebug } : {}),
           }),
+        dumpDebug: (input: {
+          readonly note?: string;
+          readonly flaggedSeconds?: number;
+          readonly clientSnapshot?: unknown;
+        }) =>
+          options.run(
+            dumpSpeechSynthesisDebug(prepared, {
+              token,
+              ...(input.note === undefined ? {} : { note: input.note }),
+              ...(input.flaggedSeconds === undefined
+                ? {}
+                : { flaggedSeconds: input.flaggedSeconds }),
+              ...(input.clientSnapshot === undefined
+                ? {}
+                : { clientSnapshot: input.clientSnapshot }),
+            }),
+          ),
       };
     },
   };
@@ -562,6 +666,13 @@ export function createReadAloudController(
   let chunkFrom = 0;
   let chunkEnd = 0;
   let spokenAt = 0;
+  let activeSpeechText = "";
+  let debugEvents: ReadAloudDebugEvent[] = [];
+  const pushDebugEvent = (kind: ReadAloudDebugEvent["kind"], detail: string) => {
+    // oxlint-disable-next-line effecttsgo/global-date -- Runs outside an Effect runtime.
+    debugEvents.push({ atMs: Date.now(), kind, detail });
+    if (debugEvents.length > 40) debugEvents = debugEvents.slice(-40);
+  };
   const levelListeners = new Set<(level: number) => void>();
   let unlevel: (() => void) | null = null;
   let resumePending: (() => void) | null = null;
@@ -573,6 +684,9 @@ export function createReadAloudController(
   };
   const listeners = new Set<() => void>();
   const publish = (next: ReadAloudState) => {
+    if (next.status !== state.status || next.id !== state.id) {
+      pushDebugEvent("state", `${next.status}${next.error ? ` (${next.error})` : ""}`);
+    }
     state = next;
     for (const listener of listeners) listener();
   };
@@ -654,6 +768,7 @@ export function createReadAloudController(
     };
     if (request !== requests) return;
     const speech = readAloudSpeech(markdown, settings.skipCodeBlocks, words);
+    activeSpeechText = speech.text;
     const offset =
       from === undefined
         ? 0
@@ -700,7 +815,13 @@ export function createReadAloudController(
         chunkEnd = chunk.start + chunk.text.length;
         if (next.words)
           unfollow = next.words((word) => {
-            if (word) spokenAt = chunk.start + word.start;
+            if (word) {
+              spokenAt = chunk.start + word.start;
+              pushDebugEvent(
+                "word",
+                `${chunk.start + word.start}..${chunk.start + word.end} "${speech.text.slice(chunk.start + word.start, chunk.start + word.end)}"`,
+              );
+            }
             const position =
               word && readAloudPosition(speech, chunk.start + word.start, chunk.start + word.end);
             publishHighlight(position ? { id, ...position } : null);
@@ -832,6 +953,7 @@ export function createReadAloudController(
         emoji: pendingEmoji && (await pendingEmoji.catch(() => undefined)),
       };
       const speech = readAloudSpeech(markdown, settings.skipCodeBlocks, words);
+      activeSpeechText = speech.text;
       const first = readAloudChunks(speech, 0, settings.provider)[0];
       // Not connected yet or failed: a later prewarm of this reply tries again.
       if (!first || !(await prewarmText(first.text, settings))) {
@@ -934,6 +1056,44 @@ export function createReadAloudController(
         unlevel?.();
         unlevel = null;
       };
+    },
+    /** Live snapshot of read-aloud state, clock, timings, and recent events for the debug HUD. */
+    getDebugSnapshot(): ReadAloudControllerDebugSnapshot {
+      playback?.fetchDebug?.();
+      return {
+        state,
+        reading: reading
+          ? {
+              id: reading.id,
+              markdown: reading.markdown,
+              settings: reading.settings,
+              speechText: activeSpeechText,
+            }
+          : null,
+        chunkStart,
+        chunkFrom,
+        chunkEnd,
+        spokenAt,
+        highlight,
+        playback: playback?.debug?.() ?? null,
+        events: [...debugEvents],
+      };
+    },
+    /** Writes the active synthesis's audio, timings, and client snapshot to disk on the environment. */
+    async dumpDebug(input?: {
+      readonly note?: string;
+      readonly domSnapshot?: unknown;
+    }): Promise<SpeechSynthesisDebugDumpResult | null> {
+      if (!playback?.dumpDebug) return null;
+      const snapshot = controller.getDebugSnapshot();
+      return playback.dumpDebug({
+        ...(input?.note ? { note: input.note } : {}),
+        ...(snapshot.playback ? { flaggedSeconds: snapshot.playback.clock.seconds } : {}),
+        clientSnapshot: {
+          ...snapshot,
+          domHighlight: input?.domSnapshot ?? null,
+        },
+      });
     },
   };
   return controller;

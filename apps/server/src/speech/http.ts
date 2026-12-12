@@ -1,3 +1,4 @@
+import * as NodeOS from "node:os";
 import { SpeechSynthesisError } from "@t3tools/contracts";
 import { decodeSpeechPcmRequest } from "@t3tools/shared/speech";
 import {
@@ -14,9 +15,12 @@ import {
   TextGenerationError,
 } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -33,6 +37,7 @@ import * as SpeechPostProcessing from "./postProcessing.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as OpenRouterSignIn from "./OpenRouterSignIn.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { ServerConfig } from "../config.ts";
 import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
 import * as SpeechService from "./SpeechService.ts";
 import * as MathSpeech from "./MathSpeech.ts";
@@ -40,6 +45,9 @@ import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
 
 const parseAudio = Option.liftThrowable(decodeSpeechPcmRequest);
 const isTextGenerationError = Schema.is(TextGenerationError);
+const encodeDebugBundleJson = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Unknown, { space: 2 }),
+);
 
 // The body is buffered in memory, so it keeps a bound: about 4.6 hours of 16 kHz Float32 PCM,
 // far past any dictation, rather than the default API limit.
@@ -115,6 +123,37 @@ function isOpenRouterCallback(value: string) {
   } catch {
     return false;
   }
+}
+
+function wavFromS16Le(pcm: Uint8Array, sampleRate: number) {
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  const bytes = new Uint8Array(44 + pcm.byteLength);
+  const writeAscii = (offset: number, value: string) => {
+    for (let index = 0; index < value.length; index++)
+      bytes[offset + index] = value.charCodeAt(index);
+  };
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + pcm.byteLength, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, "data");
+  view.setUint32(40, pcm.byteLength, true);
+  bytes.set(new Uint8Array(header), 0);
+  // Restore ASCII tags overwritten by header copy.
+  writeAscii(0, "RIFF");
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  writeAscii(36, "data");
+  bytes.set(pcm, 44);
+  return bytes;
 }
 
 const SIGN_IN_PAGE_HEADERS = {
@@ -234,7 +273,63 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
             args.payload.token,
             args.payload.after,
             args.payload.levelsAfter,
+            args.payload.includeDebug,
           );
+        }),
+      )
+      .handle(
+        "dumpSynthesisDebug",
+        Effect.fn("environment.voice.dumpSynthesisDebug")(function* (args) {
+          yield* guard(args.endpoint.identifier);
+          const snapshot = yield* synthesisStreams.debugSnapshot(args.payload.token);
+          if (!snapshot) return yield* failEnvironmentInvalidRequest("invalid_command");
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const serverConfig = yield* Effect.serviceOption(ServerConfig);
+          const baseDir = Option.isSome(serverConfig)
+            ? serverConfig.value.baseDir
+            : path.join(NodeOS.homedir(), ".t3");
+          const now = yield* DateTime.now;
+          const capturedAt = DateTime.formatIso(now);
+          const stamp = capturedAt.replace(/[:.]/g, "-");
+          const tokenPrefix =
+            args.payload.token.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 8) || "run";
+          const dir = path.join(baseDir, "debug", "read-aloud", `${stamp}-${tokenPrefix}`);
+          const files: string[] = [];
+          const bundle = {
+            capturedAt,
+            token: args.payload.token,
+            note: args.payload.note ?? null,
+            flaggedSeconds: args.payload.flaggedSeconds ?? null,
+            request: snapshot.request,
+            serverDebug: snapshot.debug,
+            serverWords: snapshot.words.map((word, index) => ({
+              index,
+              text: snapshot.request.text.slice(word.start, word.end),
+              ...word,
+            })),
+            clientSnapshot: args.payload.clientSnapshot ?? null,
+          };
+          const serialized = yield* encodeDebugBundleJson(bundle).pipe(
+            Effect.catch((error) => failEnvironmentInternal("internal_error", error)),
+          );
+          yield* Effect.gen(function* () {
+            yield* fs.makeDirectory(dir, { recursive: true });
+            yield* fs.writeFileString(path.join(dir, "bundle.json"), `${serialized}\n`);
+            files.push("bundle.json");
+            if (snapshot.mp3.byteLength > 0) {
+              yield* fs.writeFile(path.join(dir, "audio.mp3"), snapshot.mp3);
+              files.push("audio.mp3");
+            }
+            if (snapshot.pcm && snapshot.pcm.byteLength > 0 && snapshot.pcmRate) {
+              yield* fs.writeFile(
+                path.join(dir, "audio.wav"),
+                wavFromS16Le(snapshot.pcm, snapshot.pcmRate),
+              );
+              files.push("audio.wav");
+            }
+          }).pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
+          return { dir, files };
         }),
       )
       .handle(

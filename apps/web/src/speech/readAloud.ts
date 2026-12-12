@@ -64,6 +64,42 @@ function systemPlayback(
   };
 }
 
+const DEBUG_HUD_STORAGE_KEY = "t3:read-aloud-debug-hud";
+let debugHudOpen = (() => {
+  try {
+    return (
+      typeof localStorage !== "undefined" && localStorage.getItem(DEBUG_HUD_STORAGE_KEY) === "1"
+    );
+  } catch {
+    return false;
+  }
+})();
+const debugHudListeners = new Set<() => void>();
+
+export const isReadAloudDebugHudOpen = () => debugHudOpen;
+
+export function setReadAloudDebugHudOpen(next: boolean) {
+  if (next === debugHudOpen) return;
+  debugHudOpen = next;
+  try {
+    localStorage.setItem(DEBUG_HUD_STORAGE_KEY, next ? "1" : "0");
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+  for (const listener of debugHudListeners) listener();
+}
+
+export function toggleReadAloudDebugHud() {
+  setReadAloudDebugHudOpen(!debugHudOpen);
+}
+
+export function subscribeReadAloudDebugHud(listener: () => void) {
+  debugHudListeners.add(listener);
+  return () => {
+    debugHudListeners.delete(listener);
+  };
+}
+
 // Each one moves the media clock or starts or stops it.
 const CLOCK_EVENTS = ["play", "playing", "pause", "seeked", "ratechange", "waiting"] as const;
 
@@ -97,16 +133,14 @@ export const readAloudController = createReadAloudController(
     // Safari cannot capture the audio element's output, so the meter follows the loudness the
     // environment measured instead.
     const measured = !canCapturePlayback(audio);
+    const readClock = () => ({
+      seconds: opensAt + audio.currentTime,
+      rate: audio.playbackRate,
+      playing: !audio.paused,
+    });
     const timedWords = () => {
       if (timed) return timed;
-      const created = speech.timedWords(
-        () => ({
-          seconds: opensAt + audio.currentTime,
-          rate: audio.playbackRate,
-          playing: !audio.paused,
-        }),
-        measured,
-      );
+      const created = speech.timedWords(readClock, measured, isReadAloudDebugHudOpen);
       for (const type of CLOCK_EVENTS) audio.addEventListener(type, created.refresh);
       return (timed = created);
     };
@@ -145,6 +179,23 @@ export const readAloudController = createReadAloudController(
       },
       levels: (listener) =>
         measured ? timedWords().followLevels(listener) : playbackLevels(audio, listener),
+      debug: () => {
+        const state = timedWords().getDebugState();
+        const bufferedEnd =
+          audio.buffered.length > 0 ? audio.buffered.end(audio.buffered.length - 1) : undefined;
+        return {
+          clock: readClock(),
+          opensAt,
+          audioElementCurrentTime: audio.currentTime,
+          readyState: audio.readyState,
+          ...(bufferedEnd === undefined ? {} : { bufferedEnd }),
+          ...state,
+        };
+      },
+      fetchDebug: () => {
+        timed?.fetchDebug();
+      },
+      dumpDebug: (input) => speech.dumpDebug(input),
     };
   },
   m,

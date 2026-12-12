@@ -271,7 +271,12 @@ import {
   remoteProjectSourceIcon,
   sourceControlHostIcon,
 } from "./CommandPaletteAddProject";
-import { readAloudController } from "../speech/readAloud";
+import {
+  isReadAloudDebugHudOpen,
+  readAloudController,
+  subscribeReadAloudDebugHud,
+  toggleReadAloudDebugHud,
+} from "../speech/readAloud";
 import { useCommandPaletteThreadActions } from "./CommandPaletteThreadActions";
 import {
   CommandPaletteThreadQueryContext,
@@ -637,6 +642,10 @@ function OpenCommandPaletteDialog(props: {
   const readAloudState = useSyncExternalStore(
     readAloudController.subscribe,
     readAloudController.getSnapshot,
+  );
+  const readAloudDebugHudOpen = useSyncExternalStore(
+    subscribeReadAloudDebugHud,
+    isReadAloudDebugHudOpen,
   );
   const providersByEnvironment = useEnvironmentProviders();
   const activeThreadRefForSubagents = activeThread
@@ -1718,6 +1727,17 @@ function OpenCommandPaletteDialog(props: {
       });
     }
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:toggle-read-aloud-debug-hud",
+    title: readAloudDebugHudOpen ? gt`Hide Read Aloud Debug HUD` : gt`Show Read Aloud Debug HUD`,
+    searchTerms: ["read", "aloud", "debug", "hud", "sync", "tts", "highlight", "timing", "overlay"],
+    icon: <BugIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      toggleReadAloudDebugHud();
+    },
+  });
 
   if (activeThreadPreviewOpen && previewBridge) {
     actionItems.push({

@@ -126,7 +126,46 @@ export const SpeechSynthesisTimingsRequest = Schema.Struct({
   token: Schema.String,
   after: NonNegativeInt,
   levelsAfter: Schema.optionalKey(NonNegativeInt),
+  includeDebug: Schema.optionalKey(Schema.Boolean),
 });
+/** Diagnostic summary for one synthesized piece's word alignment. */
+export const SpeechSynthesisPieceDebug = Schema.Struct({
+  index: NonNegativeInt,
+  spanStart: NonNegativeInt,
+  spanEnd: NonNegativeInt,
+  textPreview: Schema.String,
+  startSeconds: Schema.Finite,
+  pcmDurationSeconds: Schema.Finite,
+  mp3DurationSeconds: Schema.optionalKey(Schema.Finite),
+  expectedWords: NonNegativeInt,
+  alignedWords: NonNegativeInt,
+  totalWords: NonNegativeInt,
+  mode: Schema.Literals([
+    "aligned",
+    "fallback-incomplete",
+    "fallback-error",
+    "fallback-unspelled",
+    "provider",
+  ]),
+  alignMs: Schema.Finite,
+});
+export type SpeechSynthesisPieceDebug = typeof SpeechSynthesisPieceDebug.Type;
+/** Server-side read-aloud timing telemetry for the debug HUD and bundle dumps. */
+export const SpeechSynthesisDebugInfo = Schema.Struct({
+  provider: SpeechSynthesisProvider,
+  model: Schema.String,
+  voice: Schema.String,
+  language: Schema.String,
+  alignerState: Schema.Literals(["installed", "not-installed", "provider-native", "unknown"]),
+  totalTextLength: NonNegativeInt,
+  leadFrom: NonNegativeInt,
+  leadCutSeconds: Schema.Finite,
+  pcmRate: Schema.optionalKey(NonNegativeInt),
+  pcmDurationSeconds: Schema.Finite,
+  mp3DurationSeconds: Schema.Finite,
+  pieces: Schema.Array(SpeechSynthesisPieceDebug),
+});
+export type SpeechSynthesisDebugInfo = typeof SpeechSynthesisDebugInfo.Type;
 /**
  * Answers once new words, or new levels when asked for, exist or synthesis ends;
  * `durationSeconds` comes with the end. Levels exist only for audio the environment decodes.
@@ -136,8 +175,22 @@ export const SpeechSynthesisTimings = Schema.Struct({
   levels: Schema.optionalKey(Schema.Array(SpeechSynthesisLevel)),
   done: Schema.Boolean,
   durationSeconds: Schema.optionalKey(Schema.Finite),
+  debug: Schema.optionalKey(SpeechSynthesisDebugInfo),
 });
 export type SpeechSynthesisTimings = typeof SpeechSynthesisTimings.Type;
+/** Saves the active synthesis's audio, timings, and client snapshot to disk for offline analysis. */
+export const SpeechSynthesisDebugDumpRequest = Schema.Struct({
+  token: Schema.String,
+  note: Schema.optionalKey(Schema.String),
+  flaggedSeconds: Schema.optionalKey(Schema.Finite),
+  clientSnapshot: Schema.optionalKey(Schema.Unknown),
+});
+export type SpeechSynthesisDebugDumpRequest = typeof SpeechSynthesisDebugDumpRequest.Type;
+export const SpeechSynthesisDebugDumpResult = Schema.Struct({
+  dir: Schema.String,
+  files: Schema.Array(Schema.String),
+});
+export type SpeechSynthesisDebugDumpResult = typeof SpeechSynthesisDebugDumpResult.Type;
 /** A reply's formulas as TeX, each set as a block (`display`) or inline, to be read as words. */
 export const SpeechMathRequest = Schema.Struct({
   formulas: Schema.Array(

@@ -53,6 +53,30 @@ let alignedBlock: { root: HTMLElement; start: number; element: HTMLElement } | n
 let readingRange: Range | null = null;
 // Where the word being read is, relative to the view, while it is out of view.
 let away: "above" | "below" | null = null;
+export type ReadAloudHighlightStrategy =
+  | "data-speech-start"
+  | "block-by-text"
+  | "block-by-text-aligned"
+  | "block-edge-fallback"
+  | "formula-only"
+  | "miss";
+
+export interface ReadAloudHighlightDebug {
+  readonly strategy: ReadAloudHighlightStrategy;
+  readonly rootConnected: boolean;
+  readonly requestedCue: ReadAloudCue | null;
+  readonly requestedBlockFirst: ReadAloudCue | null;
+  readonly requestedBlockLast: ReadAloudCue | null;
+  readonly matchedBlockPreview: string | null;
+  readonly matchedWordText: string | null;
+  readonly wordMatched: boolean;
+  readonly blockRangeFallback: boolean;
+}
+
+let lastHighlightDebug: ReadAloudHighlightDebug | null = null;
+
+export const getReadAloudHighlightDebug = () => lastHighlightDebug;
+
 let tinted: HTMLElement[] = [];
 const awayListeners = new Set<() => void>();
 // One per mounted timeline; each reveals only replies in its own thread.
@@ -181,6 +205,7 @@ function paint() {
     readingId = null;
     alignedBlock = null;
     readingRange = null;
+    lastHighlightDebug = null;
     highlights.hover.clear();
     watchScroller(null);
     measureAway();
@@ -191,6 +216,7 @@ function paint() {
     userScrolledAt = null;
   }
   const root = roots.get(highlight.id);
+  const rootConnected = Boolean(root?.isConnected);
   const found = root?.isConnected ? blockElement(root, highlight) : null;
   const block = found?.element;
   // A word spoken for a formula has no cue: the formula is tinted as one word.
@@ -200,6 +226,17 @@ function paint() {
       : null;
   if (!block) {
     readingRange = null;
+    lastHighlightDebug = {
+      strategy: formula ? "formula-only" : "miss",
+      rootConnected,
+      requestedCue: highlight.word.cue,
+      requestedBlockFirst: highlight.block.first,
+      requestedBlockLast: highlight.block.last,
+      matchedBlockPreview: null,
+      matchedWordText: formula ? "[formula]" : null,
+      wordMatched: Boolean(formula),
+      blockRangeFallback: false,
+    };
     if (formula) {
       tint(formula, "word");
       readingRange = document.createRange();
@@ -220,6 +257,7 @@ function paint() {
     first && last && first.start < last.end
       ? range(text, first.start, last.end + (tail || 0))
       : null;
+  const blockRangeFallback = !blockRange;
   if (!blockRange) {
     blockRange = document.createRange();
     blockRange.selectNodeContents(block);
@@ -235,6 +273,19 @@ function paint() {
     tint(formula, "word");
     formulaRange.selectNode(formula);
   }
+  const compactBlock = text.value.replace(/\s+/g, " ").trim();
+  lastHighlightDebug = {
+    strategy: found?.strategy ?? "miss",
+    rootConnected,
+    requestedCue: highlight.word.cue,
+    requestedBlockFirst: highlight.block.first,
+    requestedBlockLast: highlight.block.last,
+    matchedBlockPreview:
+      compactBlock.length > 90 ? `${compactBlock.slice(0, 87)}...` : compactBlock,
+    matchedWordText: wordRange ? wordRange.toString() : formula ? "[formula]" : null,
+    wordMatched: Boolean(wordRange || formula),
+    blockRangeFallback,
+  };
   watchScroller(block.closest<HTMLElement>(".messages-timeline-scroll"));
   readingRange = wordRange ?? formulaRange ?? blockRange;
   follow(readingRange);
@@ -242,7 +293,14 @@ function paint() {
 }
 
 /** The block's element, by markdown range then by text; a tight item's own words come with it. */
-function blockElement(root: HTMLElement, highlight: ReadAloudHighlight) {
+function blockElement(
+  root: HTMLElement,
+  highlight: ReadAloudHighlight,
+): {
+  readonly element: HTMLElement | undefined;
+  readonly text?: SpokenText;
+  readonly strategy: ReadAloudHighlightStrategy;
+} {
   const { block } = highlight;
   let best: { element: HTMLElement; start: number } | null = null;
   for (const element of root.querySelectorAll<HTMLElement>("[data-speech-start]")) {
@@ -257,9 +315,14 @@ function blockElement(root: HTMLElement, highlight: ReadAloudHighlight) {
   const markdown = readAloudController.getReadingMarkdown(highlight.id);
   if (best && !markdown?.slice(best.start, block.start).includes("\n")) {
     const text = spokenText(best.element, true);
-    if (text.value.trim()) return { element: best.element, text };
+    if (text.value.trim()) return { element: best.element, text, strategy: "data-speech-start" };
   }
-  return { element: blockElementByText(root, highlight, best?.element) ?? best?.element };
+  const byText = blockElementByText(root, highlight, best?.element);
+  if (byText) return byText;
+  return {
+    element: best?.element,
+    strategy: best?.element ? "data-speech-start" : "miss",
+  };
 }
 
 /**
@@ -267,14 +330,18 @@ function blockElement(root: HTMLElement, highlight: ReadAloudHighlight) {
  * carry no range. Take the innermost block in `scope` whose text holds the block's first and
  * last words; inside a ranged block, only the blocks no nearer range claims.
  */
-function blockElementByText(root: HTMLElement, highlight: ReadAloudHighlight, scope = root) {
+function blockElementByText(
+  root: HTMLElement,
+  highlight: ReadAloudHighlight,
+  scope = root,
+): { readonly element: HTMLElement; readonly strategy: ReadAloudHighlightStrategy } | null {
   const { block } = highlight;
   if (
     alignedBlock?.root === root &&
     alignedBlock.start === block.start &&
     root.contains(alignedBlock.element)
   ) {
-    return alignedBlock.element;
+    return { element: alignedBlock.element, strategy: "block-by-text-aligned" };
   }
   // A block shown only as math has no text to match; its formula is tinted instead.
   const { first: firstCue, last: lastCue } = block;
@@ -301,19 +368,19 @@ function blockElementByText(root: HTMLElement, highlight: ReadAloudHighlight, sc
       const element = target?.node.parentElement?.closest<HTMLElement>(SPEECH_BLOCK_SELECTOR);
       if (element && matches.some((match) => match.element === element)) {
         alignedBlock = { root, start: block.start, element };
-        return element;
+        return { element, strategy: "block-by-text-aligned" };
       }
     }
   }
-  if (matches[0]) return matches[0].element;
+  if (matches[0]) return { element: matches[0].element, strategy: "block-by-text" };
   // A chip or rendered formula can show an end word differently from how it is
   // spoken; the block still starts or ends with the other one.
   const edge = (text: string) => text.trim().replace(/[^\p{L}\p{N}]+$/u, "");
-  return (
+  const edgeElement =
     candidates.find(({ text }) => text.value.trimStart().startsWith(firstCue.text))?.element ??
     candidates.find(({ text }) => edge(text.value).endsWith(edge(lastCue.text)))?.element ??
-    null
-  );
+    null;
+  return edgeElement ? { element: edgeElement, strategy: "block-edge-fallback" } : null;
 }
 
 /**

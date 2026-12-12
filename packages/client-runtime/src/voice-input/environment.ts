@@ -489,8 +489,14 @@ export const getSpeechSynthesisTimings = (
   token: string,
   after: number,
   levelsAfter?: number,
+  includeDebug?: boolean,
 ) => {
-  const payload = levelsAfter === undefined ? { token, after } : { token, after, levelsAfter };
+  const payload = {
+    token,
+    after,
+    ...(levelsAfter === undefined ? {} : { levelsAfter }),
+    ...(includeDebug ? { includeDebug: true } : {}),
+  };
   return request({
     group: "voice",
     prepared,
@@ -499,6 +505,24 @@ export const getSpeechSynthesisTimings = (
     run: ({ client, headers }) => client.synthesisTimings({ headers, payload }),
   });
 };
+
+/** Writes the active synthesis's audio, timings, and client snapshot to disk on the environment. */
+export const dumpSpeechSynthesisDebug = (
+  prepared: PreparedConnection,
+  payload: {
+    readonly token: string;
+    readonly note?: string;
+    readonly flaggedSeconds?: number;
+    readonly clientSnapshot?: unknown;
+  },
+) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.dumpSynthesisDebug(),
+    run: ({ client, headers }) => client.dumpSynthesisDebug({ headers, payload }),
+  });
 
 /** Words for formulas, read by the environment for clients that cannot run Speech Rule Engine. */
 export const speakSpeechMath = (
