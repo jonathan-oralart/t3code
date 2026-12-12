@@ -41,6 +41,9 @@ const UNREAD_GRACE: Duration.Input = "30 seconds";
 const RECONNECT_GRACE: Duration.Input = "5 seconds";
 // Finished audio stays for players that re-request it after playing.
 const FINISHED_RETENTION: Duration.Input = "2 minutes";
+// Keep the last couple of finished jobs' debug snapshots longer so dumping a long reply still works.
+const DEBUG_SNAPSHOT_RETENTION: Duration.Input = "15 minutes";
+const MAX_RECENT_DEBUG_SNAPSHOTS = 2;
 // A timings read answers by then even when nothing changed, so a lost client is not held.
 const TIMINGS_WAIT: Duration.Input = "10 seconds";
 
@@ -164,6 +167,35 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const scope = yield* Effect.scope;
   const jobs = new Map<string, Job>();
+  const recentDebugSnapshots = new Map<string, SpeechSynthesisDebugSnapshot>();
+
+  const buildDebugSnapshot = (job: Job): SpeechSynthesisDebugSnapshot => ({
+    request: job.request,
+    debug: buildDebugInfo(job),
+    words: [...job.words],
+    mp3: joined(job.chunks),
+    pcm: job.pcm.length > 0 ? joined(job.pcm) : undefined,
+    pcmRate: job.pcmRate,
+  });
+
+  const retainDebugSnapshot = Effect.fnUntraced(function* (token: string, job: Job) {
+    if (job.chunks.length === 0) return;
+    recentDebugSnapshots.delete(token);
+    recentDebugSnapshots.set(token, buildDebugSnapshot(job));
+    while (recentDebugSnapshots.size > MAX_RECENT_DEBUG_SNAPSHOTS) {
+      const oldest = recentDebugSnapshots.keys().next().value;
+      if (oldest === undefined) break;
+      recentDebugSnapshots.delete(oldest);
+    }
+    yield* Effect.sleep(DEBUG_SNAPSHOT_RETENTION).pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          recentDebugSnapshots.delete(token);
+        }),
+      ),
+      Effect.forkIn(scope),
+    );
+  });
 
   // A later reader or idle period supersedes this one through `job.idle`.
   const expireWhenIdle = Effect.fnUntraced(function* (token: string, job: Job) {
@@ -171,6 +203,7 @@ const make = Effect.gen(function* () {
     const { done } = yield* SubscriptionRef.get(job.progress);
     yield* Effect.sleep(done ? FINISHED_RETENTION : job.everRead ? RECONNECT_GRACE : UNREAD_GRACE);
     if (job.idle !== generation || job.readers > 0) return;
+    if (done && !job.failed) yield* retainDebugSnapshot(token, job);
     jobs.delete(token);
     if (job.fiber) yield* Fiber.interrupt(job.fiber);
     if (job.alignment) yield* Fiber.interrupt(job.alignment);
@@ -599,15 +632,8 @@ const make = Effect.gen(function* () {
   const debugSnapshot = (token: string) =>
     Effect.sync((): SpeechSynthesisDebugSnapshot | undefined => {
       const job = jobs.get(token);
-      if (!job) return undefined;
-      return {
-        request: job.request,
-        debug: buildDebugInfo(job),
-        words: [...job.words],
-        mp3: joined(job.chunks),
-        pcm: job.pcm.length > 0 ? joined(job.pcm) : undefined,
-        pcmRate: job.pcmRate,
-      };
+      if (job) return buildDebugSnapshot(job);
+      return recentDebugSnapshots.get(token);
     });
 
   return SpeechSynthesisStreams.of({ start, read, readPcm, timings, debugSnapshot });

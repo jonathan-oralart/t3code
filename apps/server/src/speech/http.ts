@@ -282,7 +282,6 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.voice.dumpSynthesisDebug")(function* (args) {
           yield* guard(args.endpoint.identifier);
           const snapshot = yield* synthesisStreams.debugSnapshot(args.payload.token);
-          if (!snapshot) return yield* failEnvironmentInvalidRequest("invalid_command");
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
           const serverConfig = yield* Effect.serviceOption(ServerConfig);
@@ -301,13 +300,16 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
             token: args.payload.token,
             note: args.payload.note ?? null,
             flaggedSeconds: args.payload.flaggedSeconds ?? null,
-            request: snapshot.request,
-            serverDebug: snapshot.debug,
-            serverWords: snapshot.words.map((word, index) => ({
-              index,
-              text: snapshot.request.text.slice(word.start, word.end),
-              ...word,
-            })),
+            serverJobExpired: snapshot === undefined,
+            request: snapshot?.request ?? null,
+            serverDebug: snapshot?.debug ?? null,
+            serverWords: snapshot
+              ? snapshot.words.map((word, index) => ({
+                  index,
+                  text: snapshot.request.text.slice(word.start, word.end),
+                  ...word,
+                }))
+              : [],
             clientSnapshot: args.payload.clientSnapshot ?? null,
           };
           const serialized = yield* encodeDebugBundleJson(bundle).pipe(
@@ -317,11 +319,11 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
             yield* fs.makeDirectory(dir, { recursive: true });
             yield* fs.writeFileString(path.join(dir, "bundle.json"), `${serialized}\n`);
             files.push("bundle.json");
-            if (snapshot.mp3.byteLength > 0) {
+            if (snapshot && snapshot.mp3.byteLength > 0) {
               yield* fs.writeFile(path.join(dir, "audio.mp3"), snapshot.mp3);
               files.push("audio.mp3");
             }
-            if (snapshot.pcm && snapshot.pcm.byteLength > 0 && snapshot.pcmRate) {
+            if (snapshot?.pcm && snapshot.pcm.byteLength > 0 && snapshot.pcmRate) {
               yield* fs.writeFile(
                 path.join(dir, "audio.wav"),
                 wavFromS16Le(snapshot.pcm, snapshot.pcmRate),

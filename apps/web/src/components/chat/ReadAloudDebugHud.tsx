@@ -32,13 +32,19 @@ export function ReadAloudDebugHud() {
   return <ReadAloudDebugHudPanel />;
 }
 
+function readTelemetry() {
+  return {
+    snapshot: readAloudController.getDebugSnapshot(),
+    domDebug: getReadAloudHighlightDebug(),
+  };
+}
+
 function ReadAloudDebugHudPanel() {
   const state = useSyncExternalStore(
     readAloudController.subscribe,
     readAloudController.getSnapshot,
   );
-  useSyncExternalStore(readAloudController.subscribeHighlight, readAloudController.getHighlight);
-  const [, setTick] = useState(0);
+  const [telemetry, setTelemetry] = useState(readTelemetry);
   const [note, setNote] = useState("");
   const [dumping, setDumping] = useState(false);
   const [dumpResult, setDumpResult] = useState<{
@@ -58,15 +64,27 @@ function ReadAloudDebugHudPanel() {
   const active =
     state.status === "playing" || state.status === "loading" || state.status === "paused";
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Polls HTMLAudioElement.currentTime while the debug HUD is open.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Mirrors imperative read-aloud clock and DOM highlight telemetry into the floating HUD.
   useEffect(() => {
-    if (!active) return;
-    const id = window.setInterval(() => setTick((value) => (value + 1) % 1_000_000), 100);
-    return () => window.clearInterval(id);
+    const sync = () => setTelemetry(readTelemetry());
+    sync();
+    const unsubState = readAloudController.subscribe(sync);
+    const unsubHighlight = readAloudController.subscribeHighlight(sync);
+    if (!active) {
+      return () => {
+        unsubState();
+        unsubHighlight();
+      };
+    }
+    const id = window.setInterval(sync, 100);
+    return () => {
+      window.clearInterval(id);
+      unsubState();
+      unsubHighlight();
+    };
   }, [active]);
 
-  const snapshot = readAloudController.getDebugSnapshot();
-  const domDebug = getReadAloudHighlightDebug();
+  const { snapshot, domDebug } = telemetry;
   const playback = snapshot.playback;
   const serverDebug = playback?.serverDebug ?? null;
   const words = playback?.words ?? [];
@@ -135,7 +153,7 @@ function ReadAloudDebugHudPanel() {
     try {
       const result = await readAloudController.dumpDebug({
         ...(note.trim() ? { note: note.trim() } : {}),
-        domSnapshot: domDebug,
+        domSnapshot: getReadAloudHighlightDebug(),
       });
       if (!result) {
         setDumpResult({ error: "No active environment audio stream to dump." });
