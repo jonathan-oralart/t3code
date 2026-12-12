@@ -1,6 +1,9 @@
 import { expect, it, vi } from "vite-plus/test";
 import {
   DEFAULT_READ_ALOUD_SETTINGS,
+  EMPTY_SPEECH_SYNTHESIS_CATALOG,
+  READ_ALOUD_SPEEDS,
+  speechSynthesizedSpeed,
   EnvironmentId,
   RunId,
   ThreadId,
@@ -846,4 +849,23 @@ it("steps backward and forward by line/sentence using in-chunk seek or restart",
     controller.stop();
     await run;
   }
+});
+
+it("offers speeds up to 2x and caps provider-synthesized speed at maxProviderSpeed", () => {
+  expect(READ_ALOUD_SPEEDS.at(-1)).toBe(2);
+  const capped = {
+    ...EMPTY_SPEECH_SYNTHESIS_CATALOG,
+    speedAppliedByProvider: true,
+    maxProviderSpeed: 1.5,
+  };
+  expect(speechSynthesizedSpeed(capped, "grok-tts", 2)).toBe(1.5);
+  expect(speechSynthesizedSpeed(capped, "grok-tts", 1.25)).toBe(1.25);
+  expect(
+    speechSynthesizedSpeed(
+      { ...EMPTY_SPEECH_SYNTHESIS_CATALOG, speedAppliedByProvider: true },
+      "kokoro",
+      2,
+    ),
+  ).toBe(2);
+  expect(speechSynthesizedSpeed(EMPTY_SPEECH_SYNTHESIS_CATALOG, "gemini", 2)).toBe(1);
 });

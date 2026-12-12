@@ -773,6 +773,8 @@ export const layer = Layer.effect(
           supportsModelSelection: true,
           supportsVoiceSelection: true,
           speedAppliedByProvider: true,
+          // xAI's TTS endpoint accepts speed in [0.7, 1.5]; faster playback is scaled by the client.
+          maxProviderSpeed: 1.5,
         },
         models: loadSynthesisModels("xai"),
         request: (input) =>
@@ -782,7 +784,7 @@ export const layer = Layer.effect(
                 text: input.text,
                 voice_id: input.voice || "eve",
                 language: input.language,
-                speed: input.speed,
+                speed: Math.min(input.speed, 1.5),
                 // PCM, so the words can be timed from it; encoded to MP3 here.
                 output_format: { codec: "pcm", sample_rate: XAI_SPEECH_RATE },
               }),

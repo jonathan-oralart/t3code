@@ -50,14 +50,14 @@ export const ReadAloudSettings = Schema.Struct({
   environmentId: Schema.NullOr(EnvironmentId),
   model: Schema.String.check(Schema.isMaxLength(160)),
   voice: Schema.String.check(Schema.isMaxLength(160)),
-  speed: Schema.Number.check(Schema.isBetween({ minimum: 0.7, maximum: 1.5 })),
+  speed: Schema.Number.check(Schema.isBetween({ minimum: 0.7, maximum: 2 })),
   language: Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(16)),
   skipCodeBlocks: Schema.Boolean,
   backgroundPlayback: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 });
 export type ReadAloudSettings = typeof ReadAloudSettings.Type;
 /** The speeds clients offer, within the settings' range. */
-export const READ_ALOUD_SPEEDS = [0.75, 1, 1.25, 1.5] as const;
+export const READ_ALOUD_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 export const DEFAULT_READ_ALOUD_SETTINGS: ReadAloudSettings = {
   provider: "off",
   environmentId: null,
@@ -79,7 +79,7 @@ export const SpeechSynthesisRequest = Schema.Struct({
   text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(SPEECH_SYNTHESIS_MAX_TEXT)),
   model: Schema.String.check(Schema.isMaxLength(160)),
   voice: Schema.String.check(Schema.isMaxLength(160)),
-  speed: Schema.Number.check(Schema.isBetween({ minimum: 0.7, maximum: 1.5 })),
+  speed: Schema.Number.check(Schema.isBetween({ minimum: 0.7, maximum: 2 })),
   language: Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(16)),
   /**
    * UTF-16 offset of the word the audio starts at. The text before it is still synthesized, so a
@@ -229,6 +229,8 @@ export const SpeechSynthesisCatalog = Schema.Struct({
   supportsModelSelection: Schema.Boolean,
   supportsVoiceSelection: Schema.Boolean,
   speedAppliedByProvider: Schema.Boolean,
+  /** Highest speed the provider itself applies; faster speeds are scaled by the player. */
+  maxProviderSpeed: Schema.optionalKey(Schema.Finite),
   /** Absent when the timings are `estimated`. */
   wordTimings: Schema.optionalKey(ReadAloudWordTimings),
   /**
@@ -257,10 +259,19 @@ export const SpeechSynthesisCatalog = Schema.Struct({
 });
 export type SpeechSynthesisCatalog = typeof SpeechSynthesisCatalog.Type;
 
-/** Whether synthesis already honors the speed setting; otherwise players speed up playback. */
-export const speechSpeedAppliedByProvider = (catalog: SpeechSynthesisCatalog, model: string) =>
+const speechSpeedAppliedByProvider = (catalog: SpeechSynthesisCatalog, model: string) =>
   catalog.models.find((entry) => entry.id === model)?.speedAppliedByProvider ??
   catalog.speedAppliedByProvider;
+
+/** The speed the provider synthesized at; players scale playback by `speed / result`. */
+export const speechSynthesizedSpeed = (
+  catalog: SpeechSynthesisCatalog,
+  model: string,
+  speed: number,
+) => {
+  if (!speechSpeedAppliedByProvider(catalog, model)) return 1;
+  return catalog.maxProviderSpeed === undefined ? speed : Math.min(speed, catalog.maxProviderSpeed);
+};
 
 export const EMPTY_SPEECH_SYNTHESIS_CATALOG: SpeechSynthesisCatalog = {
   defaultModel: "",

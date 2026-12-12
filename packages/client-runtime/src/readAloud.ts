@@ -1,7 +1,7 @@
 import {
   isListedThreadLineage,
   SPEECH_SYNTHESIS_MAX_TEXT,
-  speechSpeedAppliedByProvider,
+  speechSynthesizedSpeed,
   type EnvironmentId,
   type OrchestrationV2ThreadShell,
   type ThreadId,
@@ -527,7 +527,7 @@ export function createEnvironmentReadAloud(options: {
       );
       signal.throwIfAborted();
       // Audio a provider already sped up plays at 1×; later speed changes are relative to it.
-      const synthesizedSpeed = speechSpeedAppliedByProvider(catalog, model) ? settings.speed : 1;
+      const synthesizedSpeed = speechSynthesizedSpeed(catalog, model, settings.speed);
       return {
         url,
         token,
