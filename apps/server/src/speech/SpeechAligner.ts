@@ -144,7 +144,8 @@ function spellNumberPart(raw: string, hasUnitOrSymbol: boolean): string[] {
 }
 
 const NUMERIC_TOKEN_RE =
-  /^([([{<~#+$€£]*)(\d{1,3}(?:,\d{3})*(?:\.\d{1,3})?|\d{1,4}(?:\.\d{1,3})?)(?:[–—-](\d{1,3}(?:,\d{3})*(?:\.\d{1,3})?|\d{1,4}(?:\.\d{1,3})?))?(%|ms|s|m|×)?[)\]},.;:!?]*$/;
+  /^([([{<~#+$€£]*)(\d{1,3}(?:,\d{3})*(?:\.\d{1,3})?|\d{1,4}(?:\.\d{1,3})?)(?:[–—-](\d{1,3}(?:,\d{3})*(?:\.\d{1,3})?|\d{1,4}(?:\.\d{1,3})?))?(%|ms|s|m|x|×)?[)\]},.;:!?]*$/;
+const NUMBER_HYPHEN_WORD_RE = /^[([{<]*(\d{1,4})[–—-]([a-zA-Z]+)[)\]},.;:!?]*$/;
 
 function looksNumeric(word: string) {
   return NUMERIC_TOKEN_RE.test(word);
@@ -156,6 +157,12 @@ function spellEnglishToken(word: string, previousWord: string | undefined): stri
   if (previousWord && looksNumeric(previousWord)) {
     if (bare === "s") return ["seconds"];
     if (bare === "ms") return ["milliseconds"];
+  }
+  const compound = NUMBER_HYPHEN_WORD_RE.exec(word);
+  if (compound) {
+    const numWords = spellNumberPart(compound[1]!, true);
+    const tail = alignerSpelling(compound[2]!);
+    if (numWords.length > 0 && tail) return [...numWords, tail];
   }
   const match = NUMERIC_TOKEN_RE.exec(word);
   if (!match) return undefined;
@@ -266,6 +273,10 @@ const make = Effect.gen(function* () {
           const expanded = spellEnglishToken(raw, idx > 0 ? tokenTexts[idx - 1] : undefined);
           if (expanded && expanded.length > 0) return expanded;
         }
+        // Mixed digit+letter tokens (e.g. git SHAs like 1700759f or version strings) lose their
+        // digits in alignerSpelling, anchoring only a stray letter at the end; leave them untimed
+        // so they span the full gap between their neighbors instead of stalling on the prior word.
+        if (/\d/.test(raw)) return [];
         const spelled = alignerSpelling(raw);
         return spelled ? [spelled] : [];
       });

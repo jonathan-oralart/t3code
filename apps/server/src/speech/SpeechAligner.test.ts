@@ -149,6 +149,41 @@ it.effect("spells numeric ranges, deploy ids, and units for English alignment", 
   }).pipe(Effect.provide(fake.layer));
 });
 
+it.effect(
+  "leaves mixed hashes untimed so they span the gap and spells number-word compounds",
+  () => {
+    const fake = setup({
+      installed: true,
+      aligned: [
+        [
+          ["committed", 0.2, 0.5],
+          ["merged", 2.5, 2.8],
+          ["fifteen", 3.0, 3.3],
+          ["minute", 3.35, 3.7],
+        ],
+      ],
+    });
+    return Effect.gen(function* () {
+      const aligner = yield* SpeechAligner.SpeechAligner;
+      const text = "committed (1700759f), merged 15-minute";
+      const session = (yield* aligner.session(text, "auto"))!;
+      yield* session.push({
+        pcm: silence(4),
+        rate: RATE,
+        startSeconds: 0,
+        span: { start: 0, end: text.length },
+      });
+      const words = yield* session.finish;
+      expect(fake.align.mock.calls[0]![0].text).toBe("committed merged fifteen minute");
+      expect(spoken(text, words)).toEqual(["committed", "(1700759f),", "merged", "15-minute"]);
+      expect(words[1]!.startSeconds).toBeCloseTo(ENCODER_DELAY + 0.5, 6);
+      expect(words[1]!.endSeconds).toBeCloseTo(ENCODER_DELAY + 2.5, 6);
+      expect(words[3]!.startSeconds).toBeCloseTo(ENCODER_DELAY + 3.0, 6);
+      expect(words[3]!.endSeconds).toBeCloseTo(ENCODER_DELAY + 3.7, 6);
+    }).pipe(Effect.provide(fake.layer));
+  },
+);
+
 it.effect("estimates a stretch's words when alignment fails", () => {
   const fake = setup({
     installed: true,
