@@ -851,22 +851,22 @@ it("steps backward and forward by line/sentence using in-chunk seek or restart",
   }
 });
 
-it("offers speeds from 1x up to 2x and caps provider-synthesized speed at maxProviderSpeed", () => {
+it("offers speeds from 1x up to 3x and caps provider-synthesized speed at maxProviderSpeed", () => {
   expect(READ_ALOUD_SPEEDS[0]).toBe(1);
-  expect(READ_ALOUD_SPEEDS.at(-1)).toBe(2);
+  expect(READ_ALOUD_SPEEDS.at(-1)).toBe(3);
   const capped = {
     ...EMPTY_SPEECH_SYNTHESIS_CATALOG,
     speedAppliedByProvider: true,
     maxProviderSpeed: 1.5,
   };
-  expect(speechSynthesizedSpeed(capped, "grok-tts", 2)).toBe(1.5);
+  expect(speechSynthesizedSpeed(capped, "grok-tts", 3)).toBe(1.5);
   expect(speechSynthesizedSpeed(capped, "grok-tts", 1.25)).toBe(1.25);
   expect(
     speechSynthesizedSpeed(
       { ...EMPTY_SPEECH_SYNTHESIS_CATALOG, speedAppliedByProvider: true },
       "kokoro",
-      2,
+      3,
     ),
-  ).toBe(2);
-  expect(speechSynthesizedSpeed(EMPTY_SPEECH_SYNTHESIS_CATALOG, "gemini", 2)).toBe(1);
+  ).toBe(3);
+  expect(speechSynthesizedSpeed(EMPTY_SPEECH_SYNTHESIS_CATALOG, "gemini", 3)).toBe(1);
 });
