@@ -1,4 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
@@ -9,7 +8,6 @@ import { dedupeHistoryPageBodies } from "@t3tools/shared/orchestrationV2DedupedB
 import { latestReadableAssistantReplyFromItems } from "@t3tools/shared/read-aloud";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -423,4 +421,4 @@ export const layer = HttpApiBuilder.group(
         }),
       );
   }),
-).pipe(Layer.provide(NodeCrypto.layerDigest));
+);
