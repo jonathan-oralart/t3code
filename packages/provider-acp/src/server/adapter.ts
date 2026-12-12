@@ -7938,6 +7938,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             } else if (context.nativeThreadId === notification.sessionId) {
               if (update.sessionUpdate === "usage_update") {
                 context.replyOpen = false;
+                yield* closeTextStreams(context);
                 yield* reconcileOutlivingSubagents(context);
                 yield* rearmDeferredFinalize(context);
                 yield* scheduleUnsettledReplyVerification(context);

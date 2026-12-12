@@ -1,4 +1,4 @@
-import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
+import { ReadAloudButton, ReadAloudRow, toastReadAloudError } from "./ReadAloudButton";
 import {
   clearReadAloudHover,
   hoverReadAloudWord,
@@ -99,12 +99,17 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             />
           </AssistantCitationSource>
         </div>
-        {!row.showAssistantMeta &&
-        !row.assistantMetaBelow &&
-        row.projectedItem?.item.status === "interrupted" ? (
-          <div className="mt-1.5 flex">
-            <AssistantStatusBadge status="interrupted" />
-          </div>
+        {!row.showAssistantMeta && !row.assistantMetaBelow ? (
+          row.projectedItem?.item.status === "interrupted" ? (
+            <div className="mt-1.5 flex items-center gap-2">
+              <AssistantStatusBadge status="interrupted" />
+              {text.trim().length > 0 ? (
+                <ReadAloudButton id={readAloudId} text={readAloudGroup?.text ?? text} />
+              ) : null}
+            </div>
+          ) : text.trim().length > 0 ? (
+            <ReadAloudRow id={readAloudId} text={readAloudGroup?.text ?? text} />
+          ) : null
         ) : null}
         {row.showAssistantMeta ? (
           <AssistantMessageMeta
@@ -267,7 +272,7 @@ function AssistantMessageMeta({
       {!message.streaming && projectedItem ? (
         <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
       ) : null}
-      {!copyStreaming && message.text?.trim() && (
+      {message.text?.trim() && (
         <ReadAloudButton
           id={`${ctx.routeThreadKey}:${ctx.readAloudGroups.get(message.id)?.groupMessageId ?? message.id}`}
           text={ctx.readAloudGroups.get(message.id)?.text ?? message.text}

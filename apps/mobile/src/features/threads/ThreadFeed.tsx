@@ -2882,7 +2882,7 @@ function renderFeedEntry(
               readAloudText={readAloudText}
               readAloudSegmentStart={readAloudGroup?.segmentStart}
               readAloudSegmentEnd={readAloudGroup?.segmentEnd}
-              readAloudReadable={readAloudGroup?.readable ?? showAssistantMeta}
+              readAloudReadable={readAloudGroup?.readable || renderedText.trim().length > 0}
             />
           </MarkdownImageAvailableWidthContext>
         ) : null}
@@ -2931,6 +2931,15 @@ function renderFeedEntry(
             <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
               {props.formatMessageTime(message.updatedAt)}
             </Text>
+          </View>
+        ) : props.terminalAssistantMessageIds.has(message.id) && renderedText.trim().length > 0 ? (
+          <View className="mt-1 flex-row items-center gap-1">
+            <ReadAloudButton
+              id={readAloudId}
+              text={readAloudText}
+              buttonSize={props.replyActionSize.button}
+              iconSize={props.replyActionSize.icon}
+            />
           </View>
         ) : null}
       </Animated.View>

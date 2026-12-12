@@ -19,14 +19,14 @@ export function toastReadAloudError(id: string, title: string) {
     toastManager.add({ type: "error", title, description: result.error });
 }
 
-/** Finds the latest finished assistant reply with spoken text in a thread's timeline. */
+/** Finds the latest assistant reply with spoken text in a thread's timeline. */
 export function latestReadableAssistantReply(
   visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
 ): { readonly messageId: string; readonly text: string } | null {
   return latestReadableAssistantReplyFromItems(visibleTurnItems.map((entry) => entry.item));
 }
 
-/** Toggles read aloud for the latest finished assistant reply in the open thread. */
+/** Toggles read aloud for the latest assistant reply with text in the open thread. */
 export function toggleLatestThreadReadAloud(
   threadRef: ScopedThreadRef | null,
   routeThreadKey: string,
@@ -57,6 +57,27 @@ export function toggleLatestThreadReadAloud(
     toastReadAloudError(id, m(msg("Could not read aloud")));
   });
   return true;
+}
+
+export function ReadAloudRow({ id, text }: { id: string; text: string }) {
+  const provider = useClientSettings((value) => value.readAloud.provider);
+  const state = useSyncExternalStore(
+    readAloudController.subscribe,
+    readAloudController.getSnapshot,
+  );
+  if (provider === "off") return null;
+  const reading = readAloudButtonAction(state, id) !== "read";
+  return (
+    <div
+      className={
+        reading
+          ? "mt-1.5 flex items-center gap-2 opacity-100 transition-opacity duration-200"
+          : "mt-1.5 flex items-center gap-2 opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100 transition-opacity duration-200"
+      }
+    >
+      <ReadAloudButton id={id} text={text} />
+    </div>
+  );
 }
 
 export function ReadAloudButton({ id, text }: { id: string; text: string }) {

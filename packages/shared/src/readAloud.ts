@@ -1020,7 +1020,7 @@ export function latestReadableAssistantReplyFromItems(
       terminalIndex = index;
       break;
     }
-    if (item.type === "assistant_message" && !item.streaming && item.text.trim().length > 0) {
+    if (item.type === "assistant_message" && item.text.trim().length > 0) {
       terminalIndex = index;
       break;
     }
