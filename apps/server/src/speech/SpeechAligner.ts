@@ -153,6 +153,21 @@ function looksNumeric(word: string) {
 
 function spellEnglishToken(word: string, previousWord: string | undefined): string[] | undefined {
   const bare = word.replace(/^[([{<]+|[)\]},.;:!?]+$/g, "");
+  // Dropping a long address can pull the preceding words into its audio. Keep the
+  // digits as alignment anchors even when the voice groups them into larger numbers.
+  if (
+    /^(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?$/.test(bare) ||
+    /^[a-zA-Z][a-zA-Z0-9.-]*:\d{1,5}$/.test(bare)
+  ) {
+    return bare
+      .toLowerCase()
+      .match(/[a-z]+|[.:\d]/g)!
+      .map((part) => {
+        if (part === ".") return "dot";
+        if (part === ":") return "colon";
+        return ONES[Number(part)] ?? part;
+      });
+  }
   if (bare === "%") return ["percent"];
   if (previousWord && looksNumeric(previousWord)) {
     if (bare === "s") return ["seconds"];

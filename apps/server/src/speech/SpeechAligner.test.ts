@@ -111,6 +111,31 @@ it.effect("aligns each stretch once its audio is complete and spreads what it ca
   }).pipe(Effect.provide(fake.layer));
 });
 
+it.effect("keeps addresses in the alignment transcript after the last ordinary word", () => {
+  const transcript =
+    "local sql server one two seven dot zero dot zero dot one colon one four three three three localhost colon one four three three";
+  const fake = setup({
+    installed: true,
+    aligned: [transcript.split(" ").map((word, i) => [word, i / 10, (i + 1) / 10] as const)],
+  });
+  return Effect.gen(function* () {
+    const aligner = yield* SpeechAligner.SpeechAligner;
+    const text = "local SQL Server (127.0.0.1:14333 → localhost:1433).";
+    const session = (yield* aligner.session(text, "auto"))!;
+    yield* session.push({
+      pcm: silence(2.4),
+      rate: RATE,
+      startSeconds: 0,
+      span: { start: 0, end: text.length },
+    });
+    const words = yield* session.finish;
+    expect(fake.align.mock.calls[0]![0].text).toBe(transcript);
+    expect(spoken(text, words).slice(-3)).toEqual(["(127.0.0.1:14333", "→", "localhost:1433)."]);
+    expect(words[3]!.startSeconds).toBeCloseTo(ENCODER_DELAY + 0.3, 6);
+    expect(words[3]!.endSeconds).toBeCloseTo(ENCODER_DELAY + 1.8, 6);
+  }).pipe(Effect.provide(fake.layer));
+});
+
 it.effect("spells numeric ranges, deploy ids, and units for English alignment", () => {
   const fake = setup({
     installed: true,
