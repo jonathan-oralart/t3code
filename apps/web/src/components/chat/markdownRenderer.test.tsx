@@ -13,9 +13,9 @@ describe("createMarkdownRenderer", () => {
     urlTransform,
   });
   const render = (text: string) => renderer.element(renderer.parse(text));
-  const renderAndRemember = (text: string) => {
-    const entry = renderer.parse(text);
-    renderer.remember(text, entry);
+  const renderAndRemember = (text: string, offset = 0) => {
+    const entry = renderer.parse(text, offset);
+    renderer.remember(entry);
     return renderer.element(entry);
   };
 
@@ -31,5 +31,10 @@ describe("createMarkdownRenderer", () => {
   it("reuses a remembered message's element", () => {
     const element = renderAndRemember("# Title\n\nText with `code` and **bold**.");
     expect(render("# Title\n\nText with `code` and **bold**.")).toBe(element);
+
+    const item = "- Repeat";
+    renderAndRemember(item);
+    expect(renderToStaticMarkup(renderAndRemember(item, 42))).toContain('data-speech-start="42"');
+    expect(renderToStaticMarkup(render(item))).toContain('data-speech-start="0"');
   });
 });

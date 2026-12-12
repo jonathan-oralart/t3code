@@ -2259,22 +2259,34 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
   return options;
 }
 
+function sourceOffsets(blocks: readonly string[]) {
+  const offsets: number[] = [];
+  let start = 0;
+  for (const block of blocks) {
+    offsets.push(start);
+    start += block.length;
+  }
+  return offsets;
+}
+
 const MarkdownSource = memo(function MarkdownSource({
+  offset,
   text,
   markdown,
   cache,
 }: {
+  offset: number;
   text: string;
   markdown: WordsHastOptions;
   /** The text will not change again; streamed text would only fill the cache with prefixes. */
   cache: boolean;
 }) {
   const render = markdownRenderer(markdown);
-  const entry = render.parse(text);
+  const entry = render.parse(text, offset);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Caching during render would make React Compiler rebuild the element when `cache` flips.
   useEffect(() => {
-    if (cache) render.remember(text, entry);
-  }, [render, text, entry, cache]);
+    if (cache) render.remember(entry);
+  }, [render, entry, cache]);
   const islandState = use(ChatMarkdownRendererContext);
   return (
     <ChatMarkdownTextContext value={text}>
@@ -2323,6 +2335,7 @@ function ChatMarkdown({
     insights: renderInsights && text.includes("★ Insight"),
   });
   const blocks = streamingBlocks ?? [text];
+  const offsets = streamingBlocks && sourceOffsets(streamingBlocks);
 
   return (
     <Root
@@ -2344,6 +2357,7 @@ function ChatMarkdown({
             // oxlint-disable-next-line react/no-array-index-key -- streamed blocks only change at the end
             key={index}
             text={source}
+            offset={offsets?.[index] ?? 0}
             markdown={markdown}
             // Every block before the last is finished, so its parse can be reused.
             cache={!props.isStreaming || index < blocks.length - 1}
