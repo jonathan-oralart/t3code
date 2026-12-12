@@ -319,6 +319,7 @@ type SynthesisBackend = {
 export type SpeechSynthesisPart =
   | Uint8Array
   | { readonly words: ReadonlyArray<SpeechSynthesisWord> }
+  | { readonly alignFlush: true }
   | {
       readonly pcm: Int16Array;
       readonly rate: number;
@@ -331,6 +332,9 @@ export type SpeechSynthesisPart =
 // and OpenRouter's Seed Audio accepts 3,000 characters. Pieces stream back to back, so small is cheap.
 const CLOUD_SYNTHESIS_TEXT_LIMIT = 1000;
 const GOOGLE_FIRST_PIECE_LIMIT = 240;
+// Gemini returns PCM without word timings, so each piece must finish synthesizing and force-aligning
+// before playback catches up to it (at 1.5x, 1,000-char pieces stall highlights for 5+ seconds).
+const GOOGLE_PIECE_LIMIT = 350;
 const XAI_SPEECH_RATE = 24_000;
 const SYNTHESIS_STALL_TIMEOUT = "30 seconds";
 // Gemini's first piece, kept so a reply prewarmed (or played) within the hour starts with no wait.
@@ -338,29 +342,29 @@ const SYNTHESIS_STALL_TIMEOUT = "30 seconds";
 const GOOGLE_PIECE_CACHE_SIZE = 32;
 const GOOGLE_PIECE_CACHE_TTL_MS = 60 * 60_000;
 
-/** Keeps Gemini's first piece to ~1-2 sentences for lower TTFB while subsequent pieces stay large. */
+/** Keeps Gemini's first piece short for TTFB and subsequent pieces small enough to align ahead of playback. */
 function splitGoogleSpans(text: string) {
   const trimmed = text.trim();
   if (trimmed.length <= GOOGLE_FIRST_PIECE_LIMIT) {
-    return splitReadAloudSpans(text, CLOUD_SYNTHESIS_TEXT_LIMIT);
+    return splitReadAloudSpans(text, GOOGLE_PIECE_LIMIT);
   }
   const leadOffset = text.length - text.trimStart().length;
   const window = trimmed.slice(0, GOOGLE_FIRST_PIECE_LIMIT);
   const sentence = [...window.matchAll(/[.!?؟۔](?:\s|$)|[。！？]["'”’）」』]?/gu)].at(-1);
   if (!sentence) {
-    return splitReadAloudSpans(text, CLOUD_SYNTHESIS_TEXT_LIMIT);
+    return splitReadAloudSpans(text, GOOGLE_PIECE_LIMIT);
   }
   const cut = sentence.index + sentence[0].length;
   const firstText = trimmed.slice(0, cut).trim();
   const restRaw = trimmed.slice(cut);
   const restTrimmed = restRaw.trim();
   if (!firstText || !restTrimmed) {
-    return splitReadAloudSpans(text, CLOUD_SYNTHESIS_TEXT_LIMIT);
+    return splitReadAloudSpans(text, GOOGLE_PIECE_LIMIT);
   }
   const restOffset = leadOffset + cut + (restRaw.length - restRaw.trimStart().length);
   return [
     { start: leadOffset, text: firstText },
-    ...splitReadAloudSpans(restTrimmed, CLOUD_SYNTHESIS_TEXT_LIMIT).map((span) => ({
+    ...splitReadAloudSpans(restTrimmed, GOOGLE_PIECE_LIMIT).map((span) => ({
       start: restOffset + span.start,
       text: span.text,
     })),
@@ -1259,13 +1263,16 @@ export const layer = Layer.effect(
             Stream.suspend(() => {
               const offset = elapsed;
               const duration = mp3Duration();
+              let sawPcm = false;
               return parts.pipe(
                 Stream.map((part): SpeechSynthesisPart => {
                   if (part instanceof Uint8Array) {
                     duration.push(part);
                     return part;
                   }
-                  if ("pcm" in part)
+                  if ("alignFlush" in part) return part;
+                  if ("pcm" in part) {
+                    sawPcm = true;
                     return {
                       ...part,
                       startSeconds: part.startSeconds + offset,
@@ -1274,6 +1281,7 @@ export const layer = Layer.effect(
                         end: part.span.end + span.start,
                       },
                     };
+                  }
                   return {
                     words: part.words.map((word) => ({
                       start: word.start + span.start,
@@ -1287,6 +1295,14 @@ export const layer = Layer.effect(
                   Effect.sync(() => {
                     elapsed = offset + duration.seconds;
                   }),
+                ),
+                // Trigger forced alignment immediately when this piece's PCM ends instead of waiting for the next piece.
+                Stream.concat(
+                  Stream.suspend(() =>
+                    sawPcm
+                      ? Stream.succeed<SpeechSynthesisPart>({ alignFlush: true })
+                      : Stream.empty,
+                  ),
                 ),
               );
             }),

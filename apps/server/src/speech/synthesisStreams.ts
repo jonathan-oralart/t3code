@@ -401,13 +401,24 @@ const make = Effect.gen(function* () {
       return release(false);
     };
     // Audio that comes without word timings is timed from its PCM, off the audio's own path.
-    const pcm = yield* Queue.unbounded<SpeechAligner.AlignmentAudio, Cause.Done>();
+    const pcm = yield* Queue.unbounded<SpeechAligner.AlignmentAudio | "flush", Cause.Done>();
     job.alignment = yield* Effect.gen(function* () {
       // Opened on the first PCM, so providers with their own timings never load a model.
       const opened: { session?: SpeechAligner.AlignmentSession | undefined } = {};
       yield* Stream.fromQueue(pcm).pipe(
         Stream.runForEach((part) =>
           Effect.gen(function* () {
+            if (part === "flush") {
+              if (opened.session && !job.failed) {
+                yield* addWords(yield* opened.session.finish);
+                const latest = opened.session.pieces?.();
+                if (latest) {
+                  job.pieces.length = 0;
+                  job.pieces.push(...latest);
+                }
+              }
+              return;
+            }
             if (!("session" in opened)) {
               opened.session = yield* aligner.session(request.text, request.language);
               job.alignerState = opened.session ? "installed" : "not-installed";
@@ -442,13 +453,14 @@ const make = Effect.gen(function* () {
     );
     job.fiber = yield* source.pipe(
       Stream.runForEach((part) => {
+        if (part instanceof Uint8Array) return addChunk(part);
+        if ("alignFlush" in part) return Queue.offer(pcm, "flush");
         if ("pcm" in part)
           return addPcm(part).pipe(
             Effect.andThen(addLevels(part)),
             Effect.andThen(Queue.offer(pcm, part)),
           );
-        if (!(part instanceof Uint8Array)) return addWords(part.words);
-        return addChunk(part);
+        return addWords(part.words);
       }),
       Effect.onExit((exit) => {
         job.failed = Exit.isFailure(exit);

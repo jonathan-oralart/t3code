@@ -61,6 +61,8 @@ it.effect("aligns each stretch once its audio is complete and spreads what it ca
       [
         ["alpha", 0.3, 0.6],
         ["beta", 0.7, 1],
+        ["twenty", 1.1, 1.3],
+        ["five", 1.35, 1.55],
         ["gamma", 1.6, 2],
       ],
       [["delta", 0.9, 1.3]],
@@ -87,7 +89,7 @@ it.effect("aligns each stretch once its audio is complete and spreads what it ca
     });
     expect(fake.align).toHaveBeenCalledTimes(1);
     const request = fake.align.mock.calls[0]![0];
-    expect(request.text).toBe("alpha beta gamma");
+    expect(request.text).toBe("alpha beta twenty five gamma");
     expect(request.language).toBe("en");
     expect(request.options).toEqual({
       text_normalization: "pre_romanized",
@@ -97,15 +99,53 @@ it.effect("aligns each stretch once its audio is complete and spreads what it ca
     expect(spoken(text, words)).toEqual(["Alpha", "beta", "25", "gamma."]);
     expect(words[0]!.startSeconds).toBeCloseTo(ENCODER_DELAY + 0.3, 6);
     expect(words[3]!.startSeconds).toBeCloseTo(ENCODER_DELAY + 1.6, 6);
-    // "25" carries no letters to align, so it fills the gap between its neighbors.
-    expect(words[2]!.startSeconds).toBeCloseTo(ENCODER_DELAY + 1, 6);
-    expect(words[2]!.endSeconds).toBeCloseTo(ENCODER_DELAY + 1.6, 6);
+    // "25" spans from its first spelled word ("twenty") to its last ("five").
+    expect(words[2]!.startSeconds).toBeCloseTo(ENCODER_DELAY + 1.1, 6);
+    expect(words[2]!.endSeconds).toBeCloseTo(ENCODER_DELAY + 1.55, 6);
 
     const rest = yield* session.finish;
     expect(fake.align.mock.calls[1]![0].text).toBe("delta");
     expect(spoken(text, rest)).toEqual(["設定", "delta."]);
     expect(rest[0]!.startSeconds).toBeCloseTo(3 + ENCODER_DELAY, 6);
     expect(rest[1]!.startSeconds).toBeCloseTo(3 + ENCODER_DELAY + 0.9, 6);
+  }).pipe(Effect.provide(fake.layer));
+});
+
+it.effect("spells numeric ranges, deploy ids, and units for English alignment", () => {
+  const fake = setup({
+    installed: true,
+    aligned: [
+      [
+        ["eighty", 0.1, 0.25],
+        ["nine", 0.26, 0.4],
+        ["ninety", 0.5, 0.65],
+        ["four", 0.66, 0.8],
+        ["seconds", 0.85, 1.1],
+        ["deploys", 1.2, 1.5],
+        ["eight", 1.6, 1.8],
+        ["five", 2.0, 2.2],
+      ],
+    ],
+  });
+  return Effect.gen(function* () {
+    const aligner = yield* SpeechAligner.SpeechAligner;
+    const text = "89–94 s (deploys #8, #5)";
+    const session = (yield* aligner.session(text, "auto"))!;
+    yield* session.push({
+      pcm: silence(2.5),
+      rate: RATE,
+      startSeconds: 0,
+      span: { start: 0, end: text.length },
+    });
+    const words = yield* session.finish;
+    expect(fake.align.mock.calls[0]![0].text).toBe(
+      "eighty nine ninety four seconds deploys eight five",
+    );
+    expect(spoken(text, words)).toEqual(["89–94", "s", "(deploys", "#8,", "#5)"]);
+    expect(words[0]!.startSeconds).toBeCloseTo(ENCODER_DELAY + 0.1, 6);
+    expect(words[0]!.endSeconds).toBeCloseTo(ENCODER_DELAY + 0.8, 6);
+    expect(words[1]!.startSeconds).toBeCloseTo(ENCODER_DELAY + 0.85, 6);
+    expect(words[4]!.startSeconds).toBeCloseTo(ENCODER_DELAY + 2.0, 6);
   }).pipe(Effect.provide(fake.layer));
 });
 
