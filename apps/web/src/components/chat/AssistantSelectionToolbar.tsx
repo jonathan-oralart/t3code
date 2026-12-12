@@ -32,7 +32,7 @@ import {
 } from "./composerFocusRedirect";
 
 const CITE_KEY = "c";
-const ASK_KEY = "a";
+const ASK_KEY = "s";
 const READ_KEY = "r";
 
 export function AssistantSelectionToolbar({
@@ -313,12 +313,12 @@ export function AssistantSelectionToolbar({
           size="sm"
           variant="ghost"
           disabled={tooLong}
-          aria-keyshortcuts={tooLong ? undefined : "A"}
+          aria-keyshortcuts={tooLong ? undefined : "S"}
           onClick={askInSideChat}
         >
           <MessagesSquareIcon aria-hidden="true" />
           {gt`Ask in side chat`}
-          {tooLong || backgroundThread ? null : <Kbd aria-hidden="true">A</Kbd>}
+          {tooLong || backgroundThread ? null : <Kbd aria-hidden="true">S</Kbd>}
         </Button>
       ) : null}
       {readable ? (
