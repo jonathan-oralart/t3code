@@ -18,6 +18,7 @@ import {
   type ThreadHistoryAutoLoadViewport,
   type ThreadHistoryGapSeam,
 } from "@t3tools/client-runtime/state/threads";
+import { readThreadVisibleTurnItems } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
@@ -824,24 +825,30 @@ const ConversationTimeline = memo(function ConversationTimeline({
       }),
     [rows, readAloudGroups, routeThreadKey, listRef],
   );
-  // Read aloud reads only finished replies, as the reply's own button does.
   const readableTarget = (messageId: string) => {
     const row = rows.find(
       (candidate) => candidate.kind === "message" && candidate.message.id === messageId,
     );
-    if (
-      row?.kind !== "message" ||
-      row.message.role !== "assistant" ||
-      row.message.streaming ||
-      !row.message.text.trim()
-    ) {
+    if (row?.kind !== "message" || row.message.role !== "assistant") {
       return null;
     }
-    const group = readAloudGroups.get(messageId);
+    const liveItem =
+      row.message.streaming && citationThreadRef
+        ? readThreadVisibleTurnItems(citationThreadRef).find(
+            (entry) =>
+              entry.item.type === "assistant_message" && entry.item.messageId === messageId,
+          )?.item
+        : undefined;
+    const localMarkdown = liveItem?.type === "assistant_message" ? liveItem.text : row.message.text;
+    if (!localMarkdown.trim()) {
+      return null;
+    }
+    const rawGroup = readAloudGroups.get(messageId);
+    const group = !row.message.streaming && rawGroup?.readable ? rawGroup : undefined;
     return {
       id: `${routeThreadKey}:${group?.groupMessageId ?? messageId}`,
-      localMarkdown: row.message.text,
-      markdown: group?.text ?? row.message.text,
+      localMarkdown,
+      markdown: group?.text ?? localMarkdown,
     };
   };
   const readFromHere =

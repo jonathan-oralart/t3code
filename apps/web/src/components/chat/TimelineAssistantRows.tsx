@@ -41,7 +41,10 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     row.projectedItem?.item.id,
   );
   const text = liveText ?? row.message.text;
-  const readAloudGroup = ctx.readAloudGroups.get(row.message.id);
+  const rawReadAloudGroup = ctx.readAloudGroups.get(row.message.id);
+  // Streaming rows hold their timeline snapshot while liveText grows, so skip stale group entries.
+  const readAloudGroup =
+    !row.message.streaming && rawReadAloudGroup?.readable ? rawReadAloudGroup : undefined;
   const readAloudId = `${ctx.routeThreadKey}:${readAloudGroup?.groupMessageId ?? row.message.id}`;
   const readAloudSegment = readAloudGroup
     ? {

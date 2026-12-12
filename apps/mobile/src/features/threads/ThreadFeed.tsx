@@ -2851,7 +2851,9 @@ function renderFeedEntry(
       return null;
     }
 
-    const readAloudGroup = props.readAloudGroups.get(message.id);
+    const rawReadAloudGroup = props.readAloudGroups.get(message.id);
+    const readAloudGroup =
+      !message.streaming && rawReadAloudGroup?.readable ? rawReadAloudGroup : undefined;
     const readAloudId = `${props.environmentId}:${props.threadId}:${readAloudGroup?.groupMessageId ?? message.id}`;
     const readAloudText = readAloudGroup?.text ?? renderedText;
     const enterAnimated = isFreshTimestamp(message.createdAt);
