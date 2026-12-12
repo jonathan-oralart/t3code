@@ -57,7 +57,7 @@ export const ReadAloudSettings = Schema.Struct({
 });
 export type ReadAloudSettings = typeof ReadAloudSettings.Type;
 /** The speeds clients offer, within the settings' range. */
-export const READ_ALOUD_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+export const READ_ALOUD_SPEEDS = [1, 1.25, 1.5, 1.75, 2] as const;
 export const DEFAULT_READ_ALOUD_SETTINGS: ReadAloudSettings = {
   provider: "off",
   environmentId: null,
