@@ -7,11 +7,7 @@ import { readAloudController } from "../read-aloud/playback";
 import { READ_ALOUD_PREWARM_WINDOW_MS } from "@t3tools/client-runtime/read-aloud";
 import { ReadAloudButton } from "../read-aloud/ReadAloudButton";
 import { ReadAloudMarkdownText } from "../read-aloud/ReadAloudMarkdownText";
-import {
-  markReadAloudUserScroll,
-  readAloudFeedScrolled,
-  registerReadAloudFeed,
-} from "../read-aloud/readAloudFollow";
+import { readAloudFeedScrolled, registerReadAloudFeed } from "../read-aloud/readAloudFollow";
 import { resolveWorktreeSetupAnchorIndex } from "./worktree-setup-state";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { Sheet } from "../../components/ui/Sheet";
@@ -5092,7 +5088,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                   ? event.nativeEvent.contentOffset.y
                   : null;
               reflowAnchorRef.current = null;
-              markReadAloudUserScroll();
               reflowScrollPendingRef.current = false;
               if (reflowSettleFrameRef.current !== null) {
                 cancelAnimationFrame(reflowSettleFrameRef.current);

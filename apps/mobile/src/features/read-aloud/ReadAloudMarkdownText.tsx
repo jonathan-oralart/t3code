@@ -12,7 +12,7 @@ import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import type { SelectableMarkdownTextProps } from "../../native/SelectableMarkdownText.types";
 import { alertReadAloudError, useReadAloudHighlight } from "./ReadAloudButton";
 import { useReadAloudSettings } from "./useReadAloudSettings";
-import { followReadAloud } from "./readAloudFollow";
+import { trackReadAloud } from "./readAloudFollow";
 import { readAloudSelectionSource, readAloudTapSource } from "./readAloudTap";
 import { readAloudController } from "./playback";
 
@@ -86,7 +86,7 @@ export function ReadAloudMarkdownText(
     const target = rects.at(-1);
     if (!target) return;
     container.current?.measureInWindow((_x, y) =>
-      followReadAloud(readAloud.id, { top: y + target.y, height: target.height }),
+      trackReadAloud(readAloud.id, { top: y + target.y, height: target.height }),
     );
   };
   return (
