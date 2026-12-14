@@ -27,6 +27,7 @@ interface Rendered {
 const rendered = new Map<string, Rendered>();
 let cachedChars = 0;
 let nextRendererId = 0;
+const addSpeechOffsets = rehypeSpeechOffsets();
 
 // A short block still holds a whole element tree.
 const ENTRY_OVERHEAD_CHARS = 200;
@@ -70,8 +71,8 @@ export function createMarkdownRenderer({
   };
 
   const parse = (text: string, offset = 0): Rendered => {
-    // A streamed block can recur at different positions, with different speech ranges.
-    const key = `${keyPrefix}${offset}\u0000${text}`;
+    // Read Aloud addresses the entire reply, even when this tree covers just one block.
+    const key = keyPrefix + offset + "\u0000" + text;
     const cached = rendered.get(key);
     if (cached !== undefined) {
       // Refresh its place in the eviction order.
@@ -80,7 +81,7 @@ export function createMarkdownRenderer({
       return cached;
     }
     const tree = wordsHast(text, markdown);
-    rehypeSpeechOffsets(tree, offset);
+    addSpeechOffsets(tree, offset);
     prepare(tree);
     return { key, tree };
   };
@@ -99,8 +100,7 @@ export function createMarkdownRenderer({
         passNode: true,
       })),
     remember(entry: Rendered) {
-      const { key } = entry;
-      if (!rendered.has(key)) remember(key, entry);
+      if (!rendered.has(entry.key)) remember(entry.key, entry);
     },
   };
 }

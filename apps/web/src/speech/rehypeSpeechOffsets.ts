@@ -4,16 +4,23 @@ import type { Element, Root, RootContent } from "hast";
 const SPEECH_BLOCK_TAGS = new Set(["p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "pre"]);
 
 /** Tags block elements with their markdown range so read aloud can find the block it reads. */
-export function rehypeSpeechOffsets(node: Root | RootContent, offset: number) {
-  if (offset && node.type === "element") {
-    const { dataMathStart, dataMathEnd } = node.properties;
-    if (typeof dataMathStart === "number" && typeof dataMathEnd === "number") {
-      node.properties.dataMathStart = dataMathStart + offset;
-      node.properties.dataMathEnd = dataMathEnd + offset;
+export function rehypeSpeechOffsets() {
+  const visit = (node: Root | RootContent, offset: number) => {
+    if (node.type === "element") {
+      if (SPEECH_BLOCK_TAGS.has(node.tagName)) tag(node, offset);
+      const { properties } = node;
+      if (
+        offset &&
+        typeof properties.dataMathStart === "number" &&
+        typeof properties.dataMathEnd === "number"
+      ) {
+        properties.dataMathStart += offset;
+        properties.dataMathEnd += offset;
+      }
     }
-  }
-  if (node.type === "element" && SPEECH_BLOCK_TAGS.has(node.tagName)) tag(node, offset);
-  if ("children" in node) for (const child of node.children) rehypeSpeechOffsets(child, offset);
+    if ("children" in node) for (const child of node.children) visit(child, offset);
+  };
+  return visit;
 }
 
 function tag(node: Element, offset: number) {
@@ -22,7 +29,7 @@ function tag(node: Element, offset: number) {
   if (start !== undefined && end !== undefined)
     node.properties = {
       ...node.properties,
-      dataSpeechStart: start + offset,
-      dataSpeechEnd: end + offset,
+      dataSpeechStart: offset + start,
+      dataSpeechEnd: offset + end,
     };
 }
