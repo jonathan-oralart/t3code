@@ -5,16 +5,15 @@ import { type DesktopBridge, type DesktopUpdateState } from "@t3tools/contracts"
 import { desktopDownloadPage } from "@t3tools/shared/cliRelease";
 import * as Schema from "effect/Schema";
 import { ArrowUpCircleIcon, TriangleAlertIcon } from "lucide-react";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { getMessages, type M, msg, T, useGT, useMessages } from "gt-react";
 import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { isElectron } from "../../env";
-import { ensureLocalApi } from "../../localApi";
-import { m } from "../../i18n/messages";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
+import { ensureLocalApi } from "../../localApi";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -31,7 +30,6 @@ import {
   manualUpdateGuidance,
   resolveDesktopUpdateButtonAction,
   shouldShowArm64IntelBuildWarning,
-  shouldToastDesktopUpdateActionResult,
   waitForDesktopUpdateDownloaded,
 } from "../desktopUpdate.logic";
 import { showDesktopUpdateDownloadedToast } from "../desktopUpdate.toast";
@@ -169,29 +167,29 @@ export async function downloadLocalUpdate(
     notifyDownloaded,
     reportError = toastUpdateError,
   }: { readonly notifyDownloaded: boolean; readonly reportError?: ReportLocalUpdateError },
-): Promise<boolean> {
+): Promise<string | null> {
   try {
     const result = await bridge.downloadUpdate();
     if (result.completed && notifyDownloaded) {
-      showDesktopUpdateDownloadedToast(bridge, result.state);
+      showDesktopUpdateDownloadedToast(bridge, result.state, await getMessages());
     }
-    const actionError = shouldToastDesktopUpdateActionResult(result)
-      ? getDesktopUpdateActionError(result)
-      : null;
-    if (actionError) reportError(m(msg("Could not download update")), actionError);
-    return result.completed;
+    const actionError = getDesktopUpdateActionError(result);
+    if (actionError)
+      reportError((await getMessages())(msg("Could not download update")), actionError);
+    return result.completed ? getDesktopUpdateDownloadedVersion(result.state) : null;
   } catch (error) {
+    const m = await getMessages();
     reportError(
       m(msg("Could not start update download")),
       thrownErrorMessage(error, m) ?? m(msg("An unexpected error occurred.")),
     );
-    return false;
+    return null;
   }
 }
 
 type UpdateProgressToastId = ReturnType<typeof toastManager.add>;
 
-function formatDownloadingUpdateTitle(percent: number | null): string {
+function formatDownloadingUpdateTitle(m: M, percent: number | null): string {
   return typeof percent === "number" && Number.isFinite(percent)
     ? m(msg`Downloading update (${{ percent: Math.floor(percent) }}%)…`)
     : m(msg("Downloading update…"));
@@ -201,9 +199,10 @@ export async function downloadAndInstallLocalUpdate(
   bridge: DesktopBridge,
   reportError: ReportLocalUpdateError = toastUpdateError,
 ): Promise<boolean> {
+  const m = await getMessages();
   const toastId = toastManager.add({
     type: "loading",
-    title: formatDownloadingUpdateTitle(null),
+    title: formatDownloadingUpdateTitle(m, null),
     description: m(msg("T3 Code will restart automatically when ready.")),
   });
   let lastPercent: number | null = null;
@@ -217,7 +216,7 @@ export async function downloadAndInstallLocalUpdate(
     lastPercent = percent;
     toastManager.update(toastId, {
       type: "loading",
-      title: formatDownloadingUpdateTitle(percent),
+      title: formatDownloadingUpdateTitle(m, percent),
       description: m(msg("T3 Code will restart automatically when ready.")),
     });
   });
@@ -225,9 +224,7 @@ export async function downloadAndInstallLocalUpdate(
   try {
     const result = await bridge.downloadUpdate();
     unsubscribe();
-    const actionError = shouldToastDesktopUpdateActionResult(result)
-      ? getDesktopUpdateActionError(result)
-      : null;
+    const actionError = getDesktopUpdateActionError(result);
     if (actionError) {
       toastManager.close(toastId);
       reportError(m(msg("Could not download update")), actionError);
@@ -238,11 +235,12 @@ export async function downloadAndInstallLocalUpdate(
       return false;
     }
     const readyState = await waitForDesktopUpdateDownloaded(bridge, result.state);
-    if (readyState.status !== "downloaded") {
+    const version = getDesktopUpdateDownloadedVersion(readyState);
+    if (readyState.status !== "downloaded" || version === null) {
       toastManager.close(toastId);
       return false;
     }
-    return await installLocalUpdate(bridge, reportError, undefined, toastId);
+    return await installLocalUpdate(bridge, version, reportError, toastId);
   } catch (error) {
     unsubscribe();
     toastManager.close(toastId);
@@ -256,10 +254,11 @@ export async function downloadAndInstallLocalUpdate(
 
 export async function installLocalUpdate(
   bridge: DesktopBridge,
+  expectedVersion: string,
   reportError: ReportLocalUpdateError = toastUpdateError,
-  expectedVersion?: string,
   progressToastId?: UpdateProgressToastId,
 ): Promise<boolean> {
+  const m = await getMessages();
   const installToast = {
     type: "loading" as const,
     title: m(msg("Installing update…")),
@@ -271,23 +270,20 @@ export async function installLocalUpdate(
       : toastManager.add(installToast);
   try {
     const result = await installDesktopUpdate(bridge, expectedVersion);
-    if (!result.accepted) {
+    if (result.completed && result.accepted) return true;
+    const actionError = getDesktopUpdateActionError(result, expectedVersion, m);
+    if (actionError) {
       toastManager.close(toastId);
-      showDesktopUpdateDownloadedToast(bridge, result.state);
+      reportError(m(msg("Could not install update")), actionError);
       return false;
     }
-    const actionError = shouldToastDesktopUpdateActionResult(result)
-      ? getDesktopUpdateActionError(result)
-      : null;
-    if (!actionError) return true;
-    toastManager.close(toastId);
-    reportError(m(msg("Could not install update")), actionError);
-    return false;
+    if (!result.accepted) toastManager.close(toastId);
+    return result.accepted;
   } catch (error) {
     toastManager.close(toastId);
     reportError(
       m(msg("Could not install update")),
-      thrownErrorMessage(error, m) ?? m(msg("An unexpected error occurred.")),
+      thrownErrorMessage(error, m) ?? m(msg("Install failed.")),
     );
     return false;
   }
@@ -381,7 +377,12 @@ function SidebarUpdateControl() {
   const isDownloading = state?.status === "downloading";
   const localUpdateVersion =
     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
-  const everything = useUpdateEverything(localUpdateVersion, undefined, isConfirmingEverything);
+  // A ready installer stays on the version the user confirmed. Only a download refreshes the feed.
+  const everything = useUpdateEverything(
+    localUpdateVersion,
+    undefined,
+    isConfirmingEverything && action === "download",
+  );
   const checkProviderUpdates = useCheckProviderUpdates();
   const providerCheckFailed = useAtomValue(providerUpdateCheckFailedAtom);
   const runsEverything = everything.hasUpdates && !isDownloading;
@@ -472,7 +473,9 @@ function SidebarUpdateControl() {
     }
 
     if (action === "install") {
-      void installLocalUpdate(bridge).finally(() => setIsActionPending(false));
+      void installLocalUpdate(bridge, state.downloadedVersion!).finally(() =>
+        setIsActionPending(false),
+      );
       return;
     }
 
@@ -500,7 +503,7 @@ function SidebarUpdateControl() {
           stackedThreadToast({
             type: "error",
             title: gt`Could not check for updates`,
-            description: thrownErrorMessage(error, m) ?? gt`Update check failed.`,
+            description: thrownErrorMessage(error, messages) ?? gt`Update check failed.`,
           }),
         );
       });
@@ -523,7 +526,10 @@ function SidebarUpdateControl() {
             }
           : {}),
         ...(bridge && action !== "none"
-          ? { installLocal: (reportError) => installLocalUpdate(bridge, reportError) }
+          ? {
+              installLocal: (reportError, version) =>
+                installLocalUpdate(bridge, version, reportError),
+            }
           : {}),
       }),
     );
@@ -533,7 +539,7 @@ function SidebarUpdateControl() {
         stackedThreadToast({
           type: "error",
           title: gt`Could not update everything`,
-          description: thrownErrorMessage(error, m) ?? gt`An unexpected error occurred.`,
+          description: thrownErrorMessage(error, messages) ?? gt`An unexpected error occurred.`,
         }),
       );
     }
@@ -605,7 +611,10 @@ function SidebarUpdateControl() {
             current={everything.machines}
             local={local}
             icon={statusIcon}
-            {...(run.localVersion === null && action === "install" && window.desktopBridge
+            {...(run.localVersion === null &&
+            action === "install" &&
+            localUpdateVersion !== null &&
+            window.desktopBridge
               ? {
                   onRestart: async () => {
                     saveUpdateEverythingResult({
@@ -615,7 +624,7 @@ function SidebarUpdateControl() {
                       failures: [],
                       restarting: [],
                     });
-                    if (!(await installLocalUpdate(window.desktopBridge!))) {
+                    if (!(await installLocalUpdate(window.desktopBridge!, localUpdateVersion))) {
                       clearSavedUpdateEverythingResult();
                     }
                   },

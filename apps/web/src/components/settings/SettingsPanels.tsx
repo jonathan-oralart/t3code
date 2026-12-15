@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m as resolveMessage } from "~/i18n/messages";
+
 import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
@@ -227,6 +227,7 @@ function AboutVersionSection() {
             hostedByThisApp: isHostedByThisApp(environment),
           },
           selectedUpdateChannel,
+          messages,
         ),
     ).length;
 
@@ -243,10 +244,12 @@ function AboutVersionSection() {
       return;
     }
 
-    if (action === "install") {
+    if (action === "install" && updateState) {
       if (isUpdateActionPending) return;
       setIsUpdateActionPending(true);
-      void installLocalUpdate(bridge).finally(() => setIsUpdateActionPending(false));
+      void installLocalUpdate(bridge, updateState.downloadedVersion!).finally(() =>
+        setIsUpdateActionPending(false),
+      );
       return;
     }
 
@@ -275,7 +278,7 @@ function AboutVersionSection() {
             title: gt`Could not check for updates`,
             description:
               error instanceof Error
-                ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+                ? (thrownErrorMessage(error, messages) ?? error.message)
                 : gt`Update check failed.`,
           }),
         );

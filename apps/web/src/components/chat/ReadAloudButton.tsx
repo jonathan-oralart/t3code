@@ -1,9 +1,8 @@
 import type { OrchestrationV2ProjectedTurnItem, ScopedThreadRef } from "@t3tools/contracts";
 import { useEffect, useSyncExternalStore } from "react";
-import { msg, useGT } from "gt-react";
+import { getMessages, msg, useGT } from "gt-react";
 import { Volume2Icon } from "lucide-react";
 import { getClientSettings, useClientSettings } from "../../hooks/useSettings";
-import { m } from "../../i18n/messages";
 import { readThreadVisibleTurnItems } from "../../state/entities";
 import { readAloudButtonAction } from "@t3tools/client-runtime/read-aloud";
 import { latestReadableAssistantReplyFromItems } from "@t3tools/shared/read-aloud";
@@ -53,8 +52,8 @@ export function toggleLatestThreadReadAloud(
     return false;
   }
   const id = `${routeThreadKey}:${latest.messageId}`;
-  void readAloudController.toggle(id, latest.text, settings).then(() => {
-    toastReadAloudError(id, m(msg("Could not read aloud")));
+  void readAloudController.toggle(id, latest.text, settings).then(async () => {
+    toastReadAloudError(id, (await getMessages())(msg("Could not read aloud")));
   });
   return true;
 }

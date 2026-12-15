@@ -1,4 +1,4 @@
-import { m } from "~/i18n/messages";
+import { getMessages } from "gt-react";
 import { prepareReadAloudMath } from "./readAloudMath";
 import {
   createEnvironmentReadAloud,
@@ -198,7 +198,7 @@ export const readAloudController = createReadAloudController(
       dumpDebug: (input) => speech.dumpDebug(input),
     };
   },
-  m,
+  getMessages,
   prepareReadAloudMath,
   environmentReadAloud.prewarm,
 );
