@@ -174,10 +174,10 @@ export function openSpeechStream(input: {
   input.signal.addEventListener("abort", abort, { once: true });
   armTimeout();
   if (input.signal.aborted) abort();
+  /** Takes ownership of `bytes`; callers must not reuse the buffer. */
   const feedBytes = (bytes: Uint8Array) => {
     if (closed || finishing || bytes.byteLength === 0) return;
-    // Callers may reuse their buffer while this waits to be sent.
-    pending.push(bytes.slice());
+    pending.push(bytes);
     pendingBytes += bytes.byteLength;
     try {
       pump();
@@ -191,7 +191,7 @@ export function openSpeechStream(input: {
       const bytes =
         input.audioEncoding === "pcm16"
           ? encodeSpeechPcm16(pcm)
-          : new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+          : new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength).slice();
       feedBytes(bytes);
     },
     feedBytes,
