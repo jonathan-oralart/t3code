@@ -55,12 +55,13 @@ const withSource = (
           stream: () => source,
           prewarm: () => Effect.succeed(false),
           isCached: () => Effect.succeed(false),
-          configured: Effect.succeed({
-            openai: false,
-            xai: false,
-            openrouter: false,
-            elevenlabs: false,
-          }),
+          configured: () =>
+            Effect.succeed({
+              openai: false,
+              xai: false,
+              openrouter: false,
+              elevenlabs: false,
+            }),
           models: Effect.succeed([]),
           setKey: () => Effect.void,
           transcribe: () => Effect.succeed(""),

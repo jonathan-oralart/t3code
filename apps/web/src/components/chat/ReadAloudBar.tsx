@@ -124,9 +124,9 @@ export function ReadAloudBar() {
     // Media events do not bubble, so only a capture listener hears every page video start.
     // The read-aloud audio is never in the document, so it does not pause itself.
     const pauseForMedia = () => readAloudController.pause();
-    document.addEventListener("play", pauseForMedia, true);
-    return () => document.removeEventListener("play", pauseForMedia, true);
-  }, [shown]);
+    view.document.addEventListener("play", pauseForMedia, true);
+    return () => view.document.removeEventListener("play", pauseForMedia, true);
+  }, [shown, view]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Releases composer focus when reading starts or resumes so single-key playback shortcuts work immediately.
   useEffect(() => {
     if (backgroundThread) return;

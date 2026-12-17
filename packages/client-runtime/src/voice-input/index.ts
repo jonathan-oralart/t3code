@@ -57,6 +57,7 @@ export {
   getSpeechSynthesisModels,
   getSpeechSynthesisTimings,
   getThreadLatestReply,
+  isSpeechModelBusyError,
   speakSpeechMath,
   linkSpeechSynthesisModels,
   prepareSpeechSynthesis,
