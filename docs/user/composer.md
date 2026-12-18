@@ -122,9 +122,9 @@ audio, and reading picked up at a word starts right on it rather than at its sen
 written in the Latin alphabet are still estimated.
 
 While a reply is read, a small player above the composer pauses, stops, and changes the speed,
-and brings you back to the word being read after you scroll away. Click or tap any word in the
-reply to continue reading from it. You can also select text in a reply and choose **Read from
-here**.
+and brings you back to the word being read after you scroll away. To continue reading from any
+word in the reply, hold Option (Alt on Windows and Linux) and click it, or tap it on mobile. You can
+also select text in a reply and choose **Read from here**.
 
 System voices run on your device. Grok TTS, OpenRouter, and ElevenLabs send the reply text
 through your selected environment and use API billing. They share the API keys saved for dictation. Choose a model and

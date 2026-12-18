@@ -559,10 +559,10 @@ function caretAt(x: number, y: number) {
   return legacy ? { node: legacy.startContainer, offset: legacy.startOffset } : null;
 }
 
-/** While message `id` is read aloud, marks the word under the pointer as one a click reads from. */
+/** While message `id` is read aloud and Alt is held, marks the word a click would read from. */
 export function hoverReadAloudWord(id: string, event: MouseEvent) {
   if (!highlights) return;
-  const word = wordAtPoint(id, event);
+  const word = event.altKey ? wordAtPoint(id, event) : null;
   highlights.hover.clear();
   if (word) highlights.hover.add(word);
   const entry = event.target instanceof Node ? rootForNode(id, event.target) : null;
@@ -577,15 +577,16 @@ export function clearReadAloudHover(id: string) {
 }
 
 /**
- * While message `id` is read aloud, a plain click on one of its words reads from that word.
- * Clicks that select text, follow links, or use controls and code blocks keep their behavior.
+ * While message `id` is read aloud, an Alt-click (Option on a Mac) on one of its words reads from
+ * that word. Plain clicks are left for selecting text to cite, and links, controls and code blocks
+ * keep their behavior.
  */
 export function jumpReadAloudOnClick(id: string, markdown: string, event: MouseEvent) {
   if (
     event.defaultPrevented ||
     event.button !== 0 ||
     event.detail > 1 ||
-    event.altKey ||
+    !event.altKey ||
     event.ctrlKey ||
     event.metaKey ||
     event.shiftKey ||

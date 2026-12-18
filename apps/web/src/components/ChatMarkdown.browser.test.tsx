@@ -342,7 +342,7 @@ it("paints the block and the repeated word being read aloud, and clears them on 
   expect(painted("t3-read-aloud-block")).toEqual([]);
 });
 
-it("reads from a clicked block or a selected point only while that reply is read", async () => {
+it("reads from an Alt-clicked block or a selected point only while that reply is read", async () => {
   const markdown =
     "Intro.\n\nSecond **part** here.\n\n- First item\n- Second item\n\n```sh\nls\n```\n\n| Step | Result |\n| --- | --- |\n| Read | 1 file |\n| Edit | 12 passed |";
   await using screen = await render(
@@ -359,18 +359,21 @@ it("reads from a clicked block or a selected point only while that reply is read
     return readAloudController.getHighlight()?.block.start;
   };
   const paragraph = screen.getByText("here.", { exact: false });
-  await paragraph.click();
+  await paragraph.click({ modifiers: ["Alt"] });
   expect(readAloudController.isReading("reply")).toBe(false);
 
   const reading = readAloudController.start("reply", markdown, settings);
   await vi.waitFor(() => expect(readAloudController.getSnapshot().status).toBe("playing"));
-  // Words gives paragraphs no source range, so their words find the block.
+  // A plain click is left for selecting text.
   await paragraph.click();
+  expect(await blockRead()).toBe(markdown.indexOf("Intro."));
+  // Words gives paragraphs no source range, so their words find the block.
+  await paragraph.click({ modifiers: ["Alt"] });
   await vi.waitFor(async () => expect(await blockRead()).toBe(markdown.indexOf("Second")));
-  await screen.getByText("Second item").click();
+  await screen.getByText("Second item").click({ modifiers: ["Alt"] });
   await vi.waitFor(async () => expect(await blockRead()).toBe(markdown.indexOf("Second item")));
   // Code blocks keep their clicks.
-  await screen.getByText("ls").click();
+  await screen.getByText("ls").click({ modifiers: ["Alt"] });
   expect(await blockRead()).toBe(markdown.indexOf("Second item"));
 
   const part = screen.getByText("part").element().firstChild;
