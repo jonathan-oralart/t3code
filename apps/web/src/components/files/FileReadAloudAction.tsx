@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
 import { Volume2Icon } from "lucide-react";
 import { readAloudButtonAction } from "@t3tools/client-runtime/read-aloud";
@@ -14,8 +14,25 @@ export const fileReadAloudId = (environmentId: string, cwd: string, relativePath
 
 export const isReadAloudTextFile = (path: string) => /\.(?:txt|text)$/i.test(path);
 
+/**
+ * What a file is read from. Speech treats it as Markdown, so plain text drops the indents that
+ * would make it a code block; Markdown keeps its offsets for the highlights on the rendered file.
+ */
+const spokenFileText = (contents: string, plainText: boolean) =>
+  plainText ? contents.replace(/^[ \t]+/gm, "") : maskMarkdownFrontmatter(contents);
+
 /** Reads a Markdown or text file aloud through the same player as replies. */
-export function FileReadAloudAction(props: { readonly id: string; readonly contents: string }) {
+export function FileReadAloudAction(props: {
+  readonly id: string;
+  readonly contents: string;
+  readonly plainText: boolean;
+}) {
+  const text = spokenFileText(props.contents, props.plainText);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A file changed under its reading no longer matches the words or highlights.
+  useEffect(() => {
+    const reading = readAloudController.getReadingMarkdown(props.id);
+    if (reading !== undefined && reading !== text) readAloudController.stop();
+  }, [props.id, text]);
   const settings = useClientSettings((value) => value.readAloud);
   const state = useSyncExternalStore(
     readAloudController.subscribe,
@@ -37,9 +54,8 @@ export function FileReadAloudAction(props: { readonly id: string; readonly conte
       label={label}
       pressed={action !== "read"}
       onPress={() => {
-        // Masking keeps offsets, so highlights still land on the rendered file.
         void readAloudController
-          .toggle(props.id, maskMarkdownFrontmatter(props.contents), settings)
+          .toggle(props.id, text, settings)
           .then(() => toastReadAloudError(props.id, gt`Could not read aloud`));
       }}
     >

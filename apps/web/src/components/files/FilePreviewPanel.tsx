@@ -1973,6 +1973,7 @@ function FilePreviewPanelContent({
             <FileReadAloudAction
               id={fileReadAloudId(environmentId, cwd, relativePath)}
               contents={copyableContents}
+              plainText={!isMarkdown}
             />
           ) : null}
           {copyableContents !== null && previewPath !== null ? (
