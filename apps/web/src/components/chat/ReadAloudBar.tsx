@@ -30,6 +30,7 @@ import {
   eventPathContainsSelector,
 } from "./composerFocusRedirect";
 import { VoiceWaveform } from "./VoiceInputPill";
+import { isFileReadAloudId } from "../files/FileReadAloudAction";
 
 const PLAY_PAUSE_KEY = "h";
 const STEP_BACK_KEY = "u";
@@ -38,20 +39,52 @@ const SLOWER_KEY = "j";
 const FASTER_KEY = "k";
 const READ_ALOUD_ACTION_KEYS = `${PLAY_PAUSE_KEY}${STEP_BACK_KEY}${STEP_FORWARD_KEY}${SLOWER_KEY}${FASTER_KEY}`;
 
-/** Tucked above the composer while a reply is read: what it is doing, how loud, how fast. */
-export function ReadAloudBar() {
+// Open file previews, oldest first. The oldest shows the player while a file is read; with none
+// open, the composer shows it. One player at a time keeps its shortcuts from firing twice.
+let fileHosts: readonly object[] = [];
+const fileHostListeners = new Set<() => void>();
+function setFileHosts(next: readonly object[]) {
+  fileHosts = next;
+  for (const listener of fileHostListeners) listener();
+}
+function subscribeFileHosts(listener: () => void) {
+  fileHostListeners.add(listener);
+  return () => {
+    fileHostListeners.delete(listener);
+  };
+}
+const firstFileHost = () => fileHosts[0] ?? null;
+
+/**
+ * What read aloud is doing, how loud, how fast: tucked above the composer while a reply is
+ * read, and at the foot of the file preview while a file is.
+ */
+export function ReadAloudBar(props: { readonly placement?: "composer" | "file" }) {
+  const placement = props.placement ?? "composer";
   const gt = useGT();
   const speedFormat = new Intl.NumberFormat(useFormattingLocale());
   const state = useSyncExternalStore(
     readAloudController.subscribe,
     readAloudController.getSnapshot,
   );
+  const backgroundThread = use(BackgroundThreadContext);
+  const [host] = useState(() => ({}));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Registers this file preview as a place the player can show.
+  useEffect(() => {
+    if (placement !== "file" || backgroundThread) return;
+    setFileHosts([...fileHosts, host]);
+    return () => setFileHosts(fileHosts.filter((entry) => entry !== host));
+  }, [placement, host, backgroundThread]);
+  const fileHost = useSyncExternalStore(subscribeFileHosts, firstFileHost);
+  const readingFile = state.id !== null && isFileReadAloudId(state.id);
+  const placed =
+    placement === "file" ? readingFile && fileHost === host : !readingFile || fileHost === null;
   const away = useSyncExternalStore(subscribeReadAloudAway, readAloudAway);
   const settings = useClientSettings((value) => value.readAloud);
-  const backgroundThread = use(BackgroundThreadContext);
   const view = useOwnerWindow();
   const shown =
-    state.status === "loading" || state.status === "playing" || state.status === "paused";
+    placed &&
+    (state.status === "loading" || state.status === "playing" || state.status === "paused");
   const reading = state.status === "loading" || state.status === "playing";
   const previousReadingRef = useRef<{ readonly id: string | null; readonly reading: boolean }>({
     id: null,
@@ -155,93 +188,101 @@ export function ReadAloudBar() {
   if (!shown) return null;
   const paused = state.status === "paused";
   const toggle = paused ? gt`Resume reading` : gt`Pause reading`;
-  return (
-    <ComposerBanner.Attachment className="transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none">
-      <ComposerBanner.Root
-        role="toolbar"
-        aria-label={gt`Read aloud`}
-        {...{
-          [READ_ALOUD_ACTION_KEYS_ATTRIBUTE]: backgroundThread ? undefined : READ_ALOUD_ACTION_KEYS,
-        }}
-      >
-        <ComposerBanner.Row>
-          <ComposerBanner.Content className="gap-1.5">
-            <BarButton
-              label={toggle}
-              shortcut={backgroundThread ? undefined : "H"}
-              onClick={() =>
-                paused ? void readAloudController.resume() : readAloudController.pause()
+  const bar = (
+    <ComposerBanner.Root
+      detached={placement === "file"}
+      role="toolbar"
+      aria-label={gt`Read aloud`}
+      {...{
+        [READ_ALOUD_ACTION_KEYS_ATTRIBUTE]: backgroundThread ? undefined : READ_ALOUD_ACTION_KEYS,
+      }}
+    >
+      <ComposerBanner.Row>
+        <ComposerBanner.Content className="gap-1.5">
+          <BarButton
+            label={toggle}
+            shortcut={backgroundThread ? undefined : "H"}
+            onClick={() =>
+              paused ? void readAloudController.resume() : readAloudController.pause()
+            }
+          >
+            {paused ? (
+              <PlayIcon className="fill-current" />
+            ) : (
+              <PauseIcon className="fill-current" />
+            )}
+          </BarButton>
+          {/* Trimmed to its capitals, so centering lines the letters up with the icon, not the line box. */}
+          <span className="min-w-0 truncate py-1 font-medium [text-box:trim-both_cap_alphabetic]">
+            {state.status === "loading"
+              ? gt`Preparing to read`
+              : paused
+                ? gt`Paused`
+                : gt`Reading aloud`}
+          </span>
+          {settings.provider === "google" && state.cached !== undefined ? (
+            <span
+              className={
+                state.cached
+                  ? "shrink-0 rounded-full bg-success/15 px-1.5 py-0.5 text-3xs font-semibold leading-none text-success"
+                  : "shrink-0 rounded-full bg-info/15 px-1.5 py-0.5 text-3xs font-semibold leading-none text-info"
               }
             >
-              {paused ? (
-                <PlayIcon className="fill-current" />
-              ) : (
-                <PauseIcon className="fill-current" />
-              )}
-            </BarButton>
-            {/* Trimmed to its capitals, so centering lines the letters up with the icon, not the line box. */}
-            <span className="min-w-0 truncate py-1 font-medium [text-box:trim-both_cap_alphabetic]">
-              {state.status === "loading"
-                ? gt`Preparing to read`
-                : paused
-                  ? gt`Paused`
-                  : gt`Reading aloud`}
+              {state.cached ? `⚡ ${gt`Cached`}` : gt`Live`}
             </span>
-            {settings.provider === "google" && state.cached !== undefined ? (
-              <span
-                className={
-                  state.cached
-                    ? "shrink-0 rounded-full bg-success/15 px-1.5 py-0.5 text-3xs font-semibold leading-none text-success"
-                    : "shrink-0 rounded-full bg-info/15 px-1.5 py-0.5 text-3xs font-semibold leading-none text-info"
-                }
-              >
-                {state.cached ? `⚡ ${gt`Cached`}` : gt`Live`}
-              </span>
-            ) : null}
-          </ComposerBanner.Content>
-          <ComposerBanner.Actions className="flex-nowrap">
-            {away ? (
-              <Badge
-                variant="info"
-                size="control"
-                render={<button type="button" onClick={returnToReadAloud} />}
-              >
-                {away === "above" ? <ArrowUpIcon /> : <ArrowDownIcon />}
-                {gt`Jump to current`}
-              </Badge>
-            ) : null}
-            <div className="flex w-12 items-center">
-              <VoiceWaveform level={paused ? 0 : level} />
-            </div>
-            {/* As wide as the widest speed, so picking one never moves the waveform. */}
-            <div className="flex w-18 justify-end">
-              <Select
-                value={String(settings.speed)}
-                onValueChange={(value) => applySpeed(Number(value))}
-              >
-                <SelectTrigger size="compact" variant="ghost" aria-label={gt`Read-aloud speed`}>
-                  <SelectValue>{speedFormat.format(settings.speed)}×</SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  {READ_ALOUD_SPEEDS.map((speed) => (
-                    <SelectItem key={speed} value={String(speed)}>
-                      {speedFormat.format(speed)}×
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-            <BarButton
-              label={gt`Stop reading`}
-              shortcut={backgroundThread ? undefined : "Esc"}
-              ariaKeyShortcuts={backgroundThread ? undefined : "Escape"}
-              onClick={() => readAloudController.stop()}
+          ) : null}
+        </ComposerBanner.Content>
+        <ComposerBanner.Actions className="flex-nowrap">
+          {away ? (
+            <Badge
+              variant="info"
+              size="control"
+              render={<button type="button" onClick={returnToReadAloud} />}
             >
-              <SquareIcon className="fill-current" />
-            </BarButton>
-          </ComposerBanner.Actions>
-        </ComposerBanner.Row>
-      </ComposerBanner.Root>
+              {away === "above" ? <ArrowUpIcon /> : <ArrowDownIcon />}
+              {gt`Jump to current`}
+            </Badge>
+          ) : null}
+          <div className="flex w-12 items-center">
+            <VoiceWaveform level={paused ? 0 : level} />
+          </div>
+          {/* As wide as the widest speed, so picking one never moves the waveform. */}
+          <div className="flex w-18 justify-end">
+            <Select
+              value={String(settings.speed)}
+              onValueChange={(value) => applySpeed(Number(value))}
+            >
+              <SelectTrigger size="compact" variant="ghost" aria-label={gt`Read-aloud speed`}>
+                <SelectValue>{speedFormat.format(settings.speed)}×</SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                {READ_ALOUD_SPEEDS.map((speed) => (
+                  <SelectItem key={speed} value={String(speed)}>
+                    {speedFormat.format(speed)}×
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+          <BarButton
+            label={gt`Stop reading`}
+            shortcut={backgroundThread ? undefined : "Esc"}
+            ariaKeyShortcuts={backgroundThread ? undefined : "Escape"}
+            onClick={() => readAloudController.stop()}
+          >
+            <SquareIcon className="fill-current" />
+          </BarButton>
+        </ComposerBanner.Actions>
+      </ComposerBanner.Row>
+    </ComposerBanner.Root>
+  );
+  return placement === "file" ? (
+    <div className="shrink-0 px-3 pb-3 transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none">
+      {bar}
+    </div>
+  ) : (
+    <ComposerBanner.Attachment className="transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none">
+      {bar}
     </ComposerBanner.Attachment>
   );
 }

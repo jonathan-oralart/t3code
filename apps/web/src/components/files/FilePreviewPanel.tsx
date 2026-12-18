@@ -165,6 +165,7 @@ import {
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { changeFileSaveSession, useFileSaveSession } from "./fileSaveSessions";
 import { FileReadAloudAction, fileReadAloudId, isReadAloudTextFile } from "./FileReadAloudAction";
+import { ReadAloudBar } from "../chat/ReadAloudBar";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import {
   getOptimisticProjectFileQueryData,
@@ -177,6 +178,8 @@ import {
 const NO_FILE_REVISION_ATOM = Atom.make(null);
 
 interface FilePreviewPanelProps {
+  /** False while the panel stays mounted out of sight; the read-aloud player then shows elsewhere. */
+  visible?: boolean | undefined;
   environmentId: EnvironmentId;
   cwd: string;
   projectName: string;
@@ -1482,6 +1485,7 @@ export default function FilePreviewPanel(props: FilePreviewPanelProps) {
 }
 
 function FilePreviewPanelContent({
+  visible = true,
   environmentId,
   cwd,
   projectName,
@@ -2252,6 +2256,7 @@ function FilePreviewPanelContent({
               </DiffWorkerPoolProvider>
             )
           ) : null}
+          {previewPath && visible ? <ReadAloudBar placement="file" /> : null}
         </div>
         {showExplorer ? (
           <FileExplorerPane resizable={Boolean(previewPath)}>

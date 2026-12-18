@@ -8,9 +8,13 @@ import { readAloudController } from "~/speech/readAloud";
 import { toastReadAloudError } from "../chat/ReadAloudButton";
 import { FileSurfaceAction } from "./fileSurfaceChrome";
 
+const FILE_ID_PREFIX = "file:";
+
 /** Not prefixed with a thread key, so reading a file is never taken for reading a reply. */
 export const fileReadAloudId = (environmentId: string, cwd: string, relativePath: string) =>
-  `file:${environmentId}:${cwd}:${relativePath}`;
+  `${FILE_ID_PREFIX}${environmentId}:${cwd}:${relativePath}`;
+
+export const isFileReadAloudId = (id: string) => id.startsWith(FILE_ID_PREFIX);
 
 export const isReadAloudTextFile = (path: string) => /\.(?:txt|text)$/i.test(path);
 
