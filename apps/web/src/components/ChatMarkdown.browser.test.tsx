@@ -1,5 +1,6 @@
 import { DEFAULT_READ_ALOUD_SETTINGS, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { splitMarkdown } from "@t3tools/shared/markdownChunks";
+import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { readAloudText } from "@t3tools/shared/read-aloud";
 import { AsyncResult } from "effect/reactivity";
 import { type ReactElement } from "react";
@@ -226,6 +227,45 @@ import {
   readAloudHighlightRoot,
   readAloudSourceAt,
 } from "../speech/readAloudHighlight";
+
+it("paints and seeks words read aloud in a later piece of a chunked file", async () => {
+  // The link definition is repeated before every piece, so each piece renders offset from the file.
+  const file = `---\ntitle: Notes\n---\n\nSee [the guide][ref] first.\n\n<!-- ${"x".repeat(4096)} -->\n\n- Walnut item here.\n- Maple item here.\n\n[ref]: https://example.com`;
+  const markdown = splitMarkdown(file);
+  expect(markdown.chunks.length).toBeGreaterThan(1);
+  expect(markdown.definitions).not.toBe("");
+  await using screen = await render(
+    <div className="flex h-[600px] flex-col">
+      <ChunkedMarkdown
+        {...markdown}
+        cwd="/tmp/project"
+        relativePath="notes.md"
+        threadRef={{ environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("test") }}
+        workspaceMutationId={null}
+        readAloudId="file"
+      />
+    </div>,
+  );
+  const text = maskMarkdownFrontmatter(file);
+  const reading = readAloudController.start("file", text, {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    provider: "system",
+  });
+  onTestFinished(() => readAloudController.stop());
+  await vi.waitFor(() => expect(readAloudController.getSnapshot().status).toBe("playing"));
+  const spoken = readAloudText(text, true);
+  const painted = (name: string) => [...(CSS.highlights.get(name) ?? [])].map(String);
+  const maple = spoken.indexOf("Maple");
+  await act(() => readAloudWords.emit({ start: maple, end: maple + 5 }));
+  expect(painted("t3-read-aloud-block")).toEqual(["Maple item here."]);
+  expect(painted("t3-read-aloud-word")).toEqual(["Maple"]);
+  const walnut = [...screen.container.querySelectorAll("li")].find((item) =>
+    item.textContent?.startsWith("Walnut"),
+  )!.firstChild!;
+  expect(readAloudSourceAt("file", text, walnut, 0)).toBe(text.indexOf("Walnut"));
+  readAloudController.stop();
+  await reading;
+});
 
 it("paints the block and the repeated word being read aloud, and clears them on stop", async () => {
   const markdown =
