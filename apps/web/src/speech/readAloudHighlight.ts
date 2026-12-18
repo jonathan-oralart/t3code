@@ -282,7 +282,11 @@ function paint() {
   // Only where a reading the user started begins is brought into view; reading never follows.
   if (highlight.reveal && highlight !== revealed) {
     revealed = highlight;
-    if (away) returnToReadAloud();
+    afterLayoutSettles(() => {
+      if (readingId !== highlight.id) return;
+      measureAway();
+      if (away) returnToReadAloud();
+    });
   }
 }
 
@@ -367,6 +371,26 @@ function paintHighlight(highlight: ReadAloudHighlight) {
   watchScroller(block.closest<HTMLElement>(SCROLLER_SELECTOR));
   readingRange = wordRange ?? formulaRange ?? blockRange;
   measureAway();
+}
+
+/**
+ * Runs `then` once the scroller holds still for a few frames. The player appears as reading starts,
+ * and a timeline at its end pins itself there again, which would cancel a scroll started sooner.
+ */
+function afterLayoutSettles(then: () => void) {
+  let last = "";
+  let still = 0;
+  let frames = 0;
+  const check = () => {
+    const now = scroller
+      ? `${scroller.scrollTop}:${scroller.clientHeight}:${scroller.scrollHeight}`
+      : "";
+    still = now === last ? still + 1 : 0;
+    last = now;
+    if (still >= 3 || ++frames > 60) then();
+    else requestAnimationFrame(check);
+  };
+  requestAnimationFrame(check);
 }
 
 /** The block's element, by markdown range then by text; a tight item's own words come with it. */
