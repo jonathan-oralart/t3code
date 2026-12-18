@@ -33,6 +33,7 @@ import {
   READ_ALOUD_LEVEL_INTERVAL_MS,
   readAloudBlockFrom,
   readAloudPosition,
+  readAloudSentencePosition,
   readAloudSentenceStart,
   readAloudSpeech,
   readAloudStepStart,
@@ -174,8 +175,14 @@ export type SpeechPlayback = {
   }) => Promise<SpeechSynthesisDebugDumpResult | null>;
 };
 
-/** What a read-aloud message is reading now, for clients to highlight. */
-export type ReadAloudHighlight = ReadAloudPosition & { readonly id: string };
+/**
+ * What a read-aloud message is reading now, for clients to highlight. `reveal` marks the first
+ * one of a reading the user started, which clients bring into view once.
+ */
+export type ReadAloudHighlight = ReadAloudPosition & {
+  readonly id: string;
+  readonly reveal?: true;
+};
 
 /** Index of the word being spoken at `seconds`: the last one started, or -1 before the first. */
 // A seek to a word's start can land up to an MP3 frame before it; that still counts as the word.
@@ -701,8 +708,13 @@ export function createReadAloudController(
   let highlight: ReadAloudHighlight | null = null;
   let unfollow: (() => void) | null = null;
   const highlightListeners = new Set<() => void>();
+  let revealNext = false;
   const publishHighlight = (next: ReadAloudHighlight | null) => {
     if (next === highlight) return;
+    if (next && revealNext) {
+      revealNext = false;
+      next = { ...next, reveal: true };
+    }
     highlight = next;
     for (const listener of highlightListeners) listener();
   };
@@ -764,6 +776,7 @@ export function createReadAloudController(
     from?: number,
     fromWord = false,
     resumeAt?: number,
+    reveal = false,
   ) => {
     const request = ++requests;
     // Only replies with formulas or emoji wait for their words, so others start in the same turn.
@@ -789,6 +802,7 @@ export function createReadAloudController(
     release();
     if (settings.provider === "off") return;
     reading = { id, markdown, settings, words };
+    revealNext = reveal;
     // Environments make speech picked up mid-sentence from the sentence's start, for context.
     // Platform engines cannot start partway into their audio, so they start at the word.
     const leadIn =
@@ -800,11 +814,17 @@ export function createReadAloudController(
     paused = startPaused;
     const owner = new AbortController();
     active = owner;
+    // Until its words are timed, a reading shows the sentence it is in.
+    const sentence = () => {
+      const position = readAloudSentencePosition(speech, spokenAt);
+      return position ? { id, ...position } : null;
+    };
     try {
       for (const chunk of chunks) {
         publish({ id, status: paused ? "paused" : "loading" });
         const from = Math.max(0, Math.min(offset, chunk.start + chunk.text.length) - chunk.start);
         spokenAt = chunk.start + from;
+        publishHighlight(sentence());
         // A speed picked during the reading applies to the chunks after it too.
         const next = await prepare(
           chunk.text,
@@ -831,7 +851,7 @@ export function createReadAloudController(
             }
             const position =
               word && readAloudPosition(speech, chunk.start + word.start, chunk.start + word.end);
-            publishHighlight(position ? { id, ...position } : null);
+            publishHighlight(position ? { id, ...position } : word ? null : sentence());
           });
         if (levelListeners.size) followLevels();
         // Playback can fail while the platform is still activating its audio session.
@@ -932,7 +952,14 @@ export function createReadAloudController(
         }
       }
     },
-    start,
+    /** Reads as `start` does, and marks its first highlight to be brought into view. */
+    start: (
+      id: string,
+      markdown: string,
+      settings: ReadAloudSettings,
+      from?: number,
+      fromWord = false,
+    ) => start(id, markdown, settings, from, fromWord, undefined, true),
     /**
      * Warms the speech that reading `markdown` from the top would request first, for Gemini, whose
      * environment keeps it briefly. The text is made as `start` makes it, words included, so the
@@ -988,7 +1015,7 @@ export function createReadAloudController(
       const action = readAloudButtonAction(state, id);
       if (action === "stop" || action === "cancel") stop();
       else if (action === "resume") await controller.resume();
-      else await start(id, markdown, settings);
+      else await start(id, markdown, settings, undefined, false, undefined, true);
     },
     /** Whether message `id` is being read, paused, or made into speech. */
     isReading,

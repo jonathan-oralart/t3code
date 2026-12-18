@@ -388,7 +388,11 @@ it("highlights the spoken word by its markdown range, across chunks, while highl
   });
   finished[0]?.resolve();
   await playing[1]?.promise;
-  expect(controller.getHighlight()).toBeNull();
+  // No word timed yet: the sentence it starts in.
+  expect(controller.getHighlight()).toMatchObject({
+    block: { first: { text: "filler", occurrence: 0 } },
+    word: { cue: null },
+  });
   finished[1]?.resolve();
   await playing[2]?.promise;
   const code = texts[2]!.indexOf("code");
@@ -400,6 +404,57 @@ it("highlights the spoken word by its markdown range, across chunks, while highl
   controller.stop();
   expect(controller.getHighlight()).toBeNull();
   expect(emit.filter(Boolean)).toHaveLength(0);
+  await run;
+});
+
+it("shows the sentence being read until its words are timed, revealing a reading started once", async () => {
+  const markdown = "One two. Three **four** five.\n\nNext.";
+  let emit: ((word: SpokenWord | null) => void) | undefined;
+  let playing = deferred<void>();
+  const controller = createReadAloudController(async () => ({
+    play: async () => playing.resolve(),
+    pause: () => {},
+    stop: () => {},
+    finished: new Promise<void>(() => {}),
+    words: (listener) => {
+      emit = listener;
+      return () => {};
+    },
+  }));
+  const settings = { ...DEFAULT_READ_ALOUD_SETTINGS, provider: "system" as const };
+  void controller.start("1", markdown, settings);
+  // Shown while the speech is still being made.
+  expect(controller.getHighlight()).toEqual({
+    id: "1",
+    reveal: true,
+    block: {
+      start: 0,
+      end: "One two.".length,
+      first: { text: "One", occurrence: 0 },
+      last: { text: "two.", occurrence: 0 },
+    },
+    word: { start: 0, end: 0, cue: null },
+  });
+  await playing.promise;
+  playing = deferred<void>();
+  const run = controller.seek("1", markdown.indexOf("Three"));
+  await playing.promise;
+  const sentence = {
+    block: {
+      start: markdown.indexOf("Three"),
+      end: markdown.indexOf("five.") + "five.".length,
+      first: { text: "Three", occurrence: 0 },
+      last: { text: "five.", occurrence: 0 },
+    },
+    word: { start: markdown.indexOf("Three"), end: markdown.indexOf("Three"), cue: null },
+  };
+  // A move within the reading is not brought into view.
+  expect(controller.getHighlight()).toEqual({ id: "1", ...sentence });
+  emit?.({ start: 6, end: 10 });
+  expect(controller.getHighlight()?.word.cue).toEqual({ text: "four", occurrence: 0 });
+  emit?.(null);
+  expect(controller.getHighlight()?.block.first).toEqual({ text: "Three", occurrence: 0 });
+  controller.stop();
   await run;
 });
 

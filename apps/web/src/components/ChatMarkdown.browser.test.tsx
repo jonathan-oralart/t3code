@@ -289,6 +289,9 @@ it("paints the block and the repeated word being read aloud, and clears them on 
   expect(marked()).toBe(true);
   const spoken = readAloudText(markdown, true);
   const painted = (name: string) => [...(CSS.highlights.get(name) ?? [])].map(String);
+  // Before its first word is timed, the sentence being read.
+  expect(painted("t3-read-aloud-block")).toEqual(["Status amber complete."]);
+  expect(painted("t3-read-aloud-word")).toEqual([]);
   for (const word of ["amber", "cedar"]) {
     const start = spoken.indexOf(word);
     await act(() => readAloudWords.emit({ start, end: start + word.length }));

@@ -82,6 +82,8 @@ let lastHighlightDebug: ReadAloudHighlightDebug | null = null;
 export const getReadAloudHighlightDebug = () => lastHighlightDebug;
 
 let tinted: HTMLElement[] = [];
+// The highlight already brought into view, so painting it again as rows remount does not scroll.
+let revealed: ReadAloudHighlight | null = null;
 const awayListeners = new Set<() => void>();
 // One per mounted timeline; each reveals only replies in its own thread.
 const revealers = new Set<(id: string) => boolean>();
@@ -276,6 +278,16 @@ function paint() {
     return;
   }
   readingId = highlight.id;
+  paintHighlight(highlight);
+  // Only where a reading the user started begins is brought into view; reading never follows.
+  if (highlight.reveal && highlight !== revealed) {
+    revealed = highlight;
+    if (away) returnToReadAloud();
+  }
+}
+
+function paintHighlight(highlight: ReadAloudHighlight) {
+  if (!highlights) return;
   const matchedRoot = activeRoot(highlight.id, highlight);
   const root = matchedRoot?.element;
   const localHighlight = matchedRoot
