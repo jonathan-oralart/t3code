@@ -1,5 +1,15 @@
 import { READ_ALOUD_SPEEDS } from "@t3tools/contracts";
-import { use, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import type { RefObject } from "react";
+import {
+  use,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { observeResize } from "~/lib/observeResize";
 import { useGT } from "gt-react";
 import { ArrowDownIcon, ArrowUpIcon, PauseIcon, PlayIcon, SquareIcon } from "lucide-react";
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
@@ -20,7 +30,7 @@ import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { BackgroundThreadContext } from "./backgroundThread";
+import { HiddenThreadContext } from "./backgroundThread";
 import { ComposerBanner } from "./ComposerBanner";
 import {
   READ_ALOUD_ACTION_KEYS_ATTRIBUTE,
@@ -39,46 +49,91 @@ const SLOWER_KEY = "j";
 const FASTER_KEY = "k";
 const READ_ALOUD_ACTION_KEYS = `${PLAY_PAUSE_KEY}${STEP_BACK_KEY}${STEP_FORWARD_KEY}${SLOWER_KEY}${FASTER_KEY}`;
 
-// Open file previews, oldest first. The oldest shows the player while a file is read; with none
-// open, the composer shows it. One player at a time keeps its shortcuts from firing twice.
-let fileHosts: readonly object[] = [];
-const fileHostListeners = new Set<() => void>();
-function setFileHosts(next: readonly object[]) {
-  fileHosts = next;
-  for (const listener of fileHostListeners) listener();
+/**
+ * The places the player can show: each composer claims its own thread's replies, and the file
+ * preview claims files. A reading shows in the first visible place that claims it, else in the
+ * first visible composer, so it is never read without a way to stop it, and never shown twice.
+ */
+interface PlayerHost {
+  readonly token: string;
+  readonly claims: (id: string) => boolean;
+  readonly composer: boolean;
+  visible: boolean;
 }
-function subscribeFileHosts(listener: () => void) {
-  fileHostListeners.add(listener);
+let hosts: readonly PlayerHost[] = [];
+let hostsVersion = 0;
+const hostListeners = new Set<() => void>();
+function hostsChanged() {
+  hostsVersion++;
+  for (const listener of hostListeners) listener();
+}
+function subscribeHosts(listener: () => void) {
+  hostListeners.add(listener);
   return () => {
-    fileHostListeners.delete(listener);
+    hostListeners.delete(listener);
   };
 }
-const firstFileHost = () => fileHosts[0] ?? null;
+const readHostsVersion = () => hostsVersion;
+function playerHost(id: string) {
+  const shown = hosts.filter((host) => host.visible);
+  return shown.find((host) => host.claims(id)) ?? shown.find((host) => host.composer) ?? null;
+}
 
 /**
- * What read aloud is doing, how loud, how fast: tucked above the composer while a reply is
- * read, and at the foot of the file preview while a file is.
+ * What read aloud is doing, how loud, how fast: tucked above the composer while one of its
+ * thread's replies is read, and at the foot of the file preview while a file is.
  */
-export function ReadAloudBar(props: { readonly placement?: "composer" | "file" }) {
+export function ReadAloudBar(props: {
+  readonly placement?: "composer" | "file";
+  /** The thread whose replies this composer's player shows. */
+  readonly threadKey?: string;
+  /** The place the player shows in, watched to tell whether it is on screen. */
+  readonly placeRef?: RefObject<HTMLElement | null>;
+}) {
   const placement = props.placement ?? "composer";
+  const { threadKey, placeRef } = props;
   const gt = useGT();
   const speedFormat = new Intl.NumberFormat(useFormattingLocale());
   const state = useSyncExternalStore(
     readAloudController.subscribe,
     readAloudController.getSnapshot,
   );
-  const backgroundThread = use(BackgroundThreadContext);
-  const [host] = useState(() => ({}));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Registers this file preview as a place the player can show.
+  // A side chat counts: only the one player showing listens, so its shortcuts cannot clash.
+  const hiddenThread = use(HiddenThreadContext);
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  const token = useId();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Registers where the player can show and follows whether that place is on screen.
   useEffect(() => {
-    if (placement !== "file" || backgroundThread) return;
-    setFileHosts([...fileHosts, host]);
-    return () => setFileHosts(fileHosts.filter((entry) => entry !== host));
-  }, [placement, host, backgroundThread]);
-  const fileHost = useSyncExternalStore(subscribeFileHosts, firstFileHost);
-  const readingFile = state.id !== null && isFileReadAloudId(state.id);
-  const placed =
-    placement === "file" ? readingFile && fileHost === host : !readingFile || fileHost === null;
+    // A panel can stay mounted out of sight, so this watches the place's size, not its mount.
+    const target = placeRef ? placeRef.current : (anchorRef.current?.parentElement ?? null);
+    if (!target || hiddenThread) return;
+    const host: PlayerHost = {
+      token,
+      claims:
+        placement === "file"
+          ? isFileReadAloudId
+          : (id) => threadKey !== undefined && id.startsWith(`${threadKey}:`),
+      composer: placement === "composer",
+      visible: false,
+    };
+    const measure = () => {
+      const box = target.getBoundingClientRect();
+      const visible = box.width > 0 && box.height > 0;
+      if (visible === host.visible) return;
+      host.visible = visible;
+      hostsChanged();
+    };
+    hosts = [...hosts, host];
+    measure();
+    const stopObserving = observeResize(target, measure);
+    return () => {
+      stopObserving();
+      hosts = hosts.filter((entry) => entry !== host);
+      hostsChanged();
+    };
+  }, [token, placement, threadKey, placeRef, hiddenThread]);
+  useSyncExternalStore(subscribeHosts, readHostsVersion);
+  const placed = state.id !== null && playerHost(state.id)?.token === token;
   const away = useSyncExternalStore(subscribeReadAloudAway, readAloudAway);
   const settings = useClientSettings((value) => value.readAloud);
   const view = useOwnerWindow();
@@ -162,7 +217,7 @@ export function ReadAloudBar(props: { readonly placement?: "composer" | "file" }
   }, [shown, view]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Releases composer focus when reading starts or resumes so single-key playback shortcuts work immediately.
   useEffect(() => {
-    if (backgroundThread) return;
+    if (hiddenThread) return;
     const previous = previousReadingRef.current;
     previousReadingRef.current = { id: state.id, reading };
     if (!reading || (previous.reading && previous.id === state.id)) return;
@@ -174,18 +229,20 @@ export function ReadAloudBar(props: { readonly placement?: "composer" | "file" }
     ) {
       active.blur();
     }
-  }, [backgroundThread, reading, state.id, view]);
+  }, [hiddenThread, reading, state.id, view]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listens for single-key playback shortcuts on capture and Escape stop on bubble while read aloud is active.
   useEffect(() => {
-    if (!shown || backgroundThread) return;
+    if (!shown || hiddenThread) return;
     view.document.addEventListener("keydown", onShortcutKey, true);
     view.addEventListener("keydown", onEscapeKey);
     return () => {
       view.document.removeEventListener("keydown", onShortcutKey, true);
       view.removeEventListener("keydown", onEscapeKey);
     };
-  }, [backgroundThread, shown, view]);
-  if (!shown) return null;
+  }, [hiddenThread, shown, view]);
+  // Without a place to watch, an empty element finds the one it renders in.
+  const anchor = placeRef ? null : <div ref={anchorRef} hidden />;
+  if (!shown) return anchor;
   const paused = state.status === "paused";
   const toggle = paused ? gt`Resume reading` : gt`Pause reading`;
   const bar = (
@@ -194,14 +251,14 @@ export function ReadAloudBar(props: { readonly placement?: "composer" | "file" }
       role="toolbar"
       aria-label={gt`Read aloud`}
       {...{
-        [READ_ALOUD_ACTION_KEYS_ATTRIBUTE]: backgroundThread ? undefined : READ_ALOUD_ACTION_KEYS,
+        [READ_ALOUD_ACTION_KEYS_ATTRIBUTE]: hiddenThread ? undefined : READ_ALOUD_ACTION_KEYS,
       }}
     >
       <ComposerBanner.Row>
         <ComposerBanner.Content className="gap-1.5">
           <BarButton
             label={toggle}
-            shortcut={backgroundThread ? undefined : "H"}
+            shortcut={hiddenThread ? undefined : "H"}
             onClick={() =>
               paused ? void readAloudController.resume() : readAloudController.pause()
             }
@@ -266,8 +323,8 @@ export function ReadAloudBar(props: { readonly placement?: "composer" | "file" }
           </div>
           <BarButton
             label={gt`Stop reading`}
-            shortcut={backgroundThread ? undefined : "Esc"}
-            ariaKeyShortcuts={backgroundThread ? undefined : "Escape"}
+            shortcut={hiddenThread ? undefined : "Esc"}
+            ariaKeyShortcuts={hiddenThread ? undefined : "Escape"}
             onClick={() => readAloudController.stop()}
           >
             <SquareIcon className="fill-current" />
@@ -276,14 +333,19 @@ export function ReadAloudBar(props: { readonly placement?: "composer" | "file" }
       </ComposerBanner.Row>
     </ComposerBanner.Root>
   );
-  return placement === "file" ? (
-    <div className="shrink-0 px-3 pb-3 transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none">
-      {bar}
-    </div>
-  ) : (
-    <ComposerBanner.Attachment className="transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none">
-      {bar}
-    </ComposerBanner.Attachment>
+  return (
+    <>
+      {anchor}
+      {placement === "file" ? (
+        <div className="shrink-0 px-3 pb-3 transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none">
+          {bar}
+        </div>
+      ) : (
+        <ComposerBanner.Attachment className="transition-opacity duration-150 ease-out starting:opacity-0 motion-reduce:transition-none">
+          {bar}
+        </ComposerBanner.Attachment>
+      )}
+    </>
   );
 }
 

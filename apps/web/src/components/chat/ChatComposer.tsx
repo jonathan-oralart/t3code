@@ -487,6 +487,8 @@ export interface ChatComposerProps {
   maxFileAttachmentBytes: number | null;
   routeKind: "server" | "draft";
   routeThreadRef: ScopedThreadRef;
+  /** The thread whose replies the timeline reads aloud, matching its read-aloud ids. */
+  readAloudThreadKey: string;
   draftId: DraftId | null;
   multipleModelSelections: ReadonlyArray<ModelSelection> | null;
   supportsMultipleModels: boolean;
@@ -718,6 +720,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     maxFileAttachmentBytes,
     routeKind,
     routeThreadRef,
+    readAloudThreadKey,
     draftId,
     multipleModelSelections,
     supportsMultipleModels,
@@ -4676,7 +4679,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />
-          <ReadAloudBar />
+          <ReadAloudBar threadKey={readAloudThreadKey} placeRef={composerFormRef} />
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>
               <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="info">
