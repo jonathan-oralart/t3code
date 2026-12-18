@@ -541,6 +541,11 @@ it("seeks to a picked word in the audio when its time is known, else reads from 
   // "bold" sits at offset 29 of the spoken text "First paragraph here.\nSecond bold one."
   await controller.seek("1", markdown.indexOf("old"));
   expect(seeks).toEqual(["First paragraph here.\nSecond ".length]);
+  controller.pause();
+  await controller.seek("1", markdown.indexOf("old"));
+  expect(controller.getSnapshot().status).toBe("paused");
+  await controller.seek("1", markdown.indexOf("old"), true);
+  expect(controller.getSnapshot().status).toBe("playing");
   expect(texts).toHaveLength(1);
 
   // A word whose time has not arrived is read again: from its sentence's start for context, with

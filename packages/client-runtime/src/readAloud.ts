@@ -1028,10 +1028,10 @@ export function createReadAloudController(
     },
     /**
      * While message `id` is being read, moves to the word at markdown offset `from`: within the
-     * audio when its time is known, otherwise by reading again from that word. Null when `id` is
-     * not being read.
+     * audio when its time is known, otherwise by reading again from that word. With `play`, a paused
+     * reading plays from there. Null when `id` is not being read.
      */
-    seek(id: string, from: number) {
+    seek(id: string, from: number, play = false) {
       if (!reading || !isReading(id)) return null;
       const speech = readAloudSpeech(
         reading.markdown,
@@ -1041,7 +1041,7 @@ export function createReadAloudController(
       const at = spokenWordStart(speech, from);
       if (at === undefined) return null;
       if (at >= chunkFrom && at < chunkEnd && playback?.seek?.(at - chunkStart))
-        return Promise.resolve();
+        return play ? controller.resume() : Promise.resolve();
       return start(id, reading.markdown, reading.settings, from, true);
     },
     /** Moves backward (`-1`) or forward (`1`) by one line/sentence in the current reading. */

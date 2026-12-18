@@ -578,8 +578,8 @@ export function clearReadAloudHover(id: string) {
 
 /**
  * While message `id` is read aloud, an Alt-click (Option on a Mac) on one of its words reads from
- * that word. Plain clicks are left for selecting text to cite, and links, controls and code blocks
- * keep their behavior.
+ * that word, playing if paused. Plain clicks are left for selecting text to cite, and links,
+ * controls and code blocks keep their behavior.
  */
 export function jumpReadAloudOnClick(id: string, markdown: string, event: MouseEvent) {
   if (
@@ -599,7 +599,7 @@ export function jumpReadAloudOnClick(id: string, markdown: string, event: MouseE
   const word = wordAtPoint(id, event);
   if (word) {
     const from = readAloudSourceAt(id, markdown, word.startContainer, word.startOffset);
-    if (from !== null) return readAloudController.seek(id, from);
+    if (from !== null) return readAloudController.seek(id, from, true);
   }
   const block = target.closest<HTMLElement>(SPEECH_BLOCK_SELECTOR);
   const from = block ? readAloudSourceAt(id, markdown, block, 0) : null;

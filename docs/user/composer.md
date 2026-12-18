@@ -123,8 +123,9 @@ written in the Latin alphabet are still estimated.
 
 While a reply is read, a small player above the composer pauses, stops, and changes the speed,
 and brings you back to the word being read after you scroll away. To continue reading from any
-word in the reply, hold Option (Alt on Windows and Linux) and click it, or tap it on mobile. You can
-also select text in a reply and choose **Read from here**.
+word in the reply, hold Option (Alt on Windows and Linux) and click it, or tap it on mobile. If the
+reading is paused, clicking a word also starts it playing again. You can also select text in a reply
+and choose **Read from here**.
 
 System voices run on your device. Grok TTS, OpenRouter, and ElevenLabs send the reply text
 through your selected environment and use API billing. They share the API keys saved for dictation. Choose a model and
