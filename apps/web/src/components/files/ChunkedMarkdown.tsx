@@ -22,6 +22,16 @@ import {
   resolveInlineCodeFileLinkMeta,
   resolveMarkdownFileLinkMeta,
 } from "~/markdown-links";
+import { useGT } from "gt-react";
+import { readAloudController } from "~/speech/readAloud";
+import {
+  clearReadAloudHover,
+  hoverReadAloudWord,
+  jumpReadAloudOnClick,
+  readAloudHighlightRoot,
+  setReadAloudRevealer,
+} from "~/speech/readAloudHighlight";
+import { toastReadAloudError } from "../chat/ReadAloudButton";
 import { FileMarkdownPreview, fileMarkdownBaseDir } from "./FileMarkdownPreview";
 import { RenderedMarkdownFind } from "./RenderedMarkdownFind";
 import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
@@ -454,8 +464,10 @@ export function ChunkedMarkdown(props: {
   readonly onTaskListChange?:
     | ((input: { readonly markerOffset: number; readonly checked: boolean }) => void)
     | undefined;
+  /** Highlights the file while it is read aloud under this id; offsets are file offsets. */
+  readonly readAloudId?: string | undefined;
 }) {
-  const { chunks, onTaskListChange } = props;
+  const { chunks, onTaskListChange, readAloudId } = props;
   const items: ChunkItem[] = [];
   let start = 0;
   let lines = 0;
@@ -473,6 +485,29 @@ export function ChunkedMarkdown(props: {
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const selectedRows = useSelectedRowIndices(container);
   const listRef = useRef<LegendListRef | null>(null);
+  const gt = useGT();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends the read-aloud player a way back to a piece the list unmounted.
+  useEffect(() => {
+    if (!readAloudId) return;
+    return setReadAloudRevealer((id) => {
+      const highlight = readAloudController.getHighlight();
+      if (id !== readAloudId || highlight?.id !== id) return false;
+      const at = highlight.word.start;
+      const item = items.find(
+        (entry) =>
+          entry.kind === "chunk" &&
+          at >= entry.start &&
+          at <= entry.start + entry.chunk.text.length,
+      );
+      if (!item) return false;
+      void listRef.current?.scrollToIndex({
+        index: item.index,
+        viewPosition: 0.4,
+        animated: false,
+      });
+      return true;
+    });
+  }, [readAloudId, items]);
   const math = useClientSettings((settings) => settings.mathRenderingEnabled);
   const config = useAtomValue(serverEnvironment.configValueAtom(props.threadRef.environmentId));
   const positionKey = previewPositionKey(
@@ -674,6 +709,7 @@ export function ChunkedMarkdown(props: {
         aria-keyshortcuts="Space Shift+Space"
         data-workspace-focus-default
         data-file-content-focus
+        data-read-aloud-scroller
         className="h-full scrollbar-gutter-both outline-none"
         contentContainerClassName="py-5"
         ListFooterComponent={props.loading ? spinner : null}
@@ -719,7 +755,32 @@ export function ChunkedMarkdown(props: {
             props.footnotes,
           );
           return (
-            <div className="pb-5" data-markdown-find-row={item.index}>
+            <div
+              className="pb-5"
+              data-markdown-find-row={item.index}
+              {...(readAloudId && {
+                ref: readAloudHighlightRoot(readAloudId, {
+                  start: item.start,
+                  end: item.start + item.chunk.text.length + 1,
+                  shift: prepared.offsetShift,
+                  markdown: prepared.text,
+                }),
+                onMouseMove: (event: ReactMouseEvent) =>
+                  hoverReadAloudWord(readAloudId, event.nativeEvent),
+                onMouseLeave: () => clearReadAloudHover(readAloudId),
+                onClick: (event: ReactMouseEvent) => {
+                  const reading = jumpReadAloudOnClick(
+                    readAloudId,
+                    prepared.text,
+                    event.nativeEvent,
+                  );
+                  if (reading)
+                    void reading.then(() =>
+                      toastReadAloudError(readAloudId, gt`Could not read aloud`),
+                    );
+                },
+              })}
+            >
               <FileMarkdownPreview
                 text={prepared.text}
                 cwd={props.cwd}

@@ -32,11 +32,15 @@ const INTERACTIVE_SELECTOR =
  * their SVG paints over the glyphs it crosses.
  */
 const MATH_SELECTOR = "[data-markdown-math]";
+/** The scroll containers the player's way back scrolls: the thread and a rendered file. */
+const SCROLLER_SELECTOR = ".messages-timeline-scroll, [data-read-aloud-scroller]";
 
 interface HighlightRoot {
   readonly element: HTMLElement;
   readonly start: number;
   readonly end: number;
+  /** Characters the root renders before the segment, such as a chunk's shared definitions. */
+  readonly shift: number;
   readonly markdown?: string;
 }
 
@@ -133,7 +137,12 @@ const supported = () =>
  */
 export function readAloudHighlightRoot(
   id: string,
-  segment?: { readonly start: number; readonly end: number; readonly markdown?: string },
+  segment?: {
+    readonly start: number;
+    readonly end: number;
+    readonly shift?: number;
+    readonly markdown?: string;
+  },
 ) {
   return (element: HTMLElement | null) => {
     if (!element || !supported()) return;
@@ -153,6 +162,7 @@ export function readAloudHighlightRoot(
       element,
       start: segment?.start ?? 0,
       end: segment?.end ?? Number.POSITIVE_INFINITY,
+      shift: segment?.shift ?? 0,
       ...(segment?.markdown === undefined ? {} : { markdown: segment.markdown }),
     };
     let entries = roots.get(id);
@@ -268,7 +278,9 @@ function paint() {
   readingId = highlight.id;
   const matchedRoot = activeRoot(highlight.id, highlight);
   const root = matchedRoot?.element;
-  const localHighlight = matchedRoot ? shiftHighlight(highlight, matchedRoot.start) : highlight;
+  const localHighlight = matchedRoot
+    ? shiftHighlight(highlight, matchedRoot.start - matchedRoot.shift)
+    : highlight;
   const rootConnected = Boolean(root?.isConnected);
   const found = root?.isConnected
     ? blockElement(root, localHighlight, matchedRoot?.markdown)
@@ -296,7 +308,7 @@ function paint() {
       tint(formula, "word");
       readingRange = document.createRange();
       readingRange.selectNode(formula);
-      watchScroller(formula.closest<HTMLElement>(".messages-timeline-scroll"));
+      watchScroller(formula.closest<HTMLElement>(SCROLLER_SELECTOR));
     }
     return measureAway();
   }
@@ -340,7 +352,7 @@ function paint() {
     wordMatched: Boolean(wordRange || formula),
     blockRangeFallback,
   };
-  watchScroller(block.closest<HTMLElement>(".messages-timeline-scroll"));
+  watchScroller(block.closest<HTMLElement>(SCROLLER_SELECTOR));
   readingRange = wordRange ?? formulaRange ?? blockRange;
   measureAway();
 }
@@ -468,7 +480,7 @@ export function readAloudSourceAt(id: string, markdown: string, node: Node, offs
     : from !== null && from >= own.start && from < own.end
       ? from
       : own.start;
-  return local === null ? null : entry.start + local;
+  return local === null ? null : entry.start - entry.shift + local;
 }
 
 /** The word under a pointer in message `id` while it is read aloud, as a DOM range. */

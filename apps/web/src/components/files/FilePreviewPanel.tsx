@@ -164,6 +164,7 @@ import {
 } from "./filePreviewMode";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { changeFileSaveSession, useFileSaveSession } from "./fileSaveSessions";
+import { FileReadAloudAction, fileReadAloudId, isReadAloudTextFile } from "./FileReadAloudAction";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import {
   getOptimisticProjectFileQueryData,
@@ -1437,6 +1438,7 @@ function RenderedMarkdownSurface({
       threadRef={threadRef}
       workspaceMutationId={workspaceMutationId}
       onTaskListChange={onTaskListChange}
+      readAloudId={fileReadAloudId(environmentId, cwd, relativePath)}
     />
   );
 }
@@ -1963,6 +1965,15 @@ function FilePreviewPanelContent({
                 <EyeIcon className="size-3.5" />
               )}
             </FileSurfaceAction>
+          ) : null}
+          {copyableContents !== null &&
+          relativePath !== null &&
+          attachment === undefined &&
+          (isMarkdown || isReadAloudTextFile(relativePath)) ? (
+            <FileReadAloudAction
+              id={fileReadAloudId(environmentId, cwd, relativePath)}
+              contents={copyableContents}
+            />
           ) : null}
           {copyableContents !== null && previewPath !== null ? (
             <FileSurfaceAction
