@@ -19,7 +19,15 @@ private final class PcmStreamPlayer {
   private unowned let module: T3PcmPlayerModule
   private let engine = AVAudioEngine()
   private let node = AVAudioPlayerNode()
-  private let timePitch = AVAudioUnitTimePitch()
+  /// Time-domain, as AVPlayer plays speech: AVAudioUnitTimePitch is spectral and smears consonants.
+  private let timeStretch = AVAudioUnitTimeEffect(
+    audioComponentDescription: AudioComponentDescription(
+      componentType: kAudioUnitType_FormatConverter,
+      componentSubType: kAudioUnitSubType_AUiPodTimeOther,
+      componentManufacturer: kAudioUnitManufacturer_Apple,
+      componentFlags: 0,
+      componentFlagsMask: 0
+    ))
   private var format: AVAudioFormat?
 
   private(set) var task: URLSessionDataTask?
@@ -52,8 +60,8 @@ private final class PcmStreamPlayer {
     self.id = id
     self.module = module
     engine.attach(node)
-    engine.attach(timePitch)
-    timePitch.bypass = true
+    engine.attach(timeStretch)
+    timeStretch.bypass = true
   }
 
   var currentTime: Double {
@@ -126,8 +134,9 @@ private final class PcmStreamPlayer {
 
   func setRate(_ rate: Float) {
     self.rate = rate
-    timePitch.rate = rate
-    timePitch.bypass = rate == 1
+    // The unit's only parameter. It lists 0.5 to 2 but also plays the faster read-aloud speeds.
+    AudioUnitSetParameter(timeStretch.audioUnit, 0, kAudioUnitScope_Global, 0, rate, 0)
+    timeStretch.bypass = rate == 1
     module.emitStatus(self)
   }
 
@@ -191,9 +200,9 @@ private final class PcmStreamPlayer {
       else { return PcmPlayerFailure(message: "Unsupported PCM format.", beforeAudio: true) }
       engine.stop()
       engine.disconnectNodeOutput(node)
-      engine.disconnectNodeOutput(timePitch)
-      engine.connect(node, to: timePitch, format: next)
-      engine.connect(timePitch, to: engine.mainMixerNode, format: next)
+      engine.disconnectNodeOutput(timeStretch)
+      engine.connect(node, to: timeStretch, format: next)
+      engine.connect(timeStretch, to: engine.mainMixerNode, format: next)
       engine.prepare()
       format = next
     }
