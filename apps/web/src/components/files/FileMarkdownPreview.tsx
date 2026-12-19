@@ -24,6 +24,7 @@ export function FileMarkdownPreview(props: {
   readonly threadRef: ScopedThreadRef;
   readonly workspaceMutationId: string | null;
   readonly className?: string;
+  readonly speechOffsets?: boolean;
   readonly extensions?: MarkdownExtensions | undefined;
   readonly onTaskListChange?:
     | ((input: { readonly markerOffset: number; readonly checked: boolean }) => void)
@@ -40,6 +41,7 @@ export function FileMarkdownPreview(props: {
       workspaceMutationId={props.workspaceMutationId}
       className={props.className ?? "mx-auto max-w-4xl px-6 py-5"}
       {...(props.extensions ? { extensions: props.extensions } : {})}
+      speechOffsets={props.speechOffsets ?? false}
       onTaskListChange={props.onTaskListChange}
     />
   );

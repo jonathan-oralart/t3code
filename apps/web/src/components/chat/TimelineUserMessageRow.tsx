@@ -1386,6 +1386,7 @@ function UserTimelineRow({
                     skills={ctx.skills}
                     markdownCwd={ctx.markdownCwd}
                     collapsible={!folded}
+                    speechOffsets={folded && ctx.readAloudEnabled}
                   />
                 </div>
               )}
@@ -1496,6 +1497,7 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
   skills: ReadonlyArray<ProviderMentionSkill>;
   markdownCwd: string | undefined;
   collapsible?: boolean;
+  speechOffsets?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const revealForFind = () => setExpanded(true);
@@ -1537,6 +1539,7 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
               renderContextReference={props.renderContextReference}
               skills={props.skills}
               markdownCwd={props.markdownCwd}
+              speechOffsets={props.speechOffsets ?? false}
             />
             {props.quotes.map(({ record, start }) => (
               <div key={start} className="min-w-0">
@@ -1574,6 +1577,7 @@ const UserMessageBody = memo(function UserMessageBody(props: {
   renderContextReference?: (reference: ChatMarkdownContextReference) => ReactNode;
   skills: ReadonlyArray<ProviderMentionSkill>;
   markdownCwd: string | undefined;
+  speechOffsets?: boolean;
 }) {
   const ctx = use(TimelineRowCtx);
   if (props.text.length === 0) {
@@ -1613,6 +1617,7 @@ const UserMessageBody = memo(function UserMessageBody(props: {
       lineBreaks
       parseRawHtml={false}
       extensions={USER_MESSAGE_MARKDOWN}
+      speechOffsets={props.speechOffsets ?? false}
       renderContextReference={secrets.length ? renderReference : props.renderContextReference}
       headingLevelOffset={MESSAGE_HEADING_LEVEL}
     />

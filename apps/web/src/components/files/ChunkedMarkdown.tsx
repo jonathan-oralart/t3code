@@ -794,6 +794,7 @@ export function ChunkedMarkdown(props: {
                 workspaceMutationId={props.workspaceMutationId}
                 className="mx-auto max-w-4xl px-6"
                 extensions={chunkExtensions(prepared.footnotesMode)}
+                speechOffsets={Boolean(readAloudId)}
                 onTaskListChange={
                   onTaskListChange &&
                   ((input) =>

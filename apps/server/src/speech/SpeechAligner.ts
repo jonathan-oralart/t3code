@@ -211,17 +211,16 @@ function isLikelyEnglishSpan(text: string, span: SpeechSpan, code: string) {
 }
 
 /**
- * The words of `text` in `span`, timed from `aligned`: each token consumes `counts[i]` aligned
- * words (spanning from its first to its last), and tokens with count 0 are spread between neighbors.
+ * A stretch's `words`, timed from `aligned`: each token consumes `counts[i]` aligned words
+ * (spanning from its first to its last), and tokens with count 0 are spread between neighbors.
  */
 function timeSpanWords(
   text: string,
-  span: SpeechSpan,
+  words: ReturnType<typeof textWords>,
   counts: ReadonlyArray<number>,
   aligned: ReadonlyArray<{ readonly startSeconds: number; readonly endSeconds: number }>,
   audio: { readonly startSeconds: number; readonly endSeconds: number },
 ): SpeechSynthesisWord[] {
-  const words = textWords(text).filter((word) => word.start >= span.start && word.end <= span.end);
   const out: SpeechSynthesisWord[] = [];
   let next = 0;
   let untimed: Array<{ readonly start: number; readonly end: number }> = [];
@@ -284,6 +283,7 @@ const make = Effect.gen(function* () {
     const code = language.toLowerCase().split("-")[0]!;
     // The romanized text carries no language of its own; the code is only recorded.
     const alignmentLanguage = code === "auto" ? "und" : code;
+    const allWords = textWords(text);
     let pending: AlignmentAudio[] = [];
     let pieceIndex = 0;
     const pieceSummaries: SpeechSynthesisPieceDebug[] = [];
@@ -305,9 +305,17 @@ const make = Effect.gen(function* () {
       const pcmDurationSeconds = Math.round((length / rate) * 1000) / 1000;
       const startSeconds = first.startSeconds + MP3_ENCODER_DELAY_SAMPLES / rate;
       const bounds = { startSeconds, endSeconds: startSeconds + length / rate };
-      const words = textWords(text).filter(
-        (word) => word.start >= span.start && word.end <= span.end,
-      );
+      // Words are sorted and disjoint: the stretch's words are the run from its first word.
+      let low = 0;
+      let high = allWords.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (allWords[mid]!.start < span.start) low = mid + 1;
+        else high = mid;
+      }
+      let end = low;
+      while (end < allWords.length && allWords[end]!.end <= span.end) end++;
+      const words = allWords.slice(low, end);
       const expandEnglish = isLikelyEnglishSpan(text, span, code);
       const tokenTexts = words.map((word) => text.slice(word.start, word.end));
       const tokenSpellings: ReadonlyArray<ReadonlyArray<string>> = tokenTexts.map((raw, idx) => {
@@ -381,7 +389,7 @@ const make = Effect.gen(function* () {
       });
       return timeSpanWords(
         text,
-        span,
+        words,
         complete ? counts : counts.map(() => 0),
         complete ? aligned : [],
         bounds,
