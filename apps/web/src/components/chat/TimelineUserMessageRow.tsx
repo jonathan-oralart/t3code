@@ -1,5 +1,13 @@
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
+import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
+import { readAloudController } from "../../speech/readAloud";
+import {
+  clearReadAloudHover,
+  hoverReadAloudWord,
+  jumpReadAloudOnClick,
+  readAloudHighlightRoot,
+} from "../../speech/readAloudHighlight";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -687,7 +695,11 @@ function UserTimelineRow({
   const author = userMessage.attribution === "t3code" ? "T3 Code" : ownerAuthor;
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
   const folded = userMessage.attribution === "agent";
-  const [expanded, setExpanded] = useState(false);
+  const readAloudId = `${ctx.routeThreadKey}:${row.message.id}`;
+  // Scrolling away unmounts the row; one still being read comes back open, to show the word read.
+  const [expanded, setExpanded] = useState(
+    () => folded && readAloudController.isReading(readAloudId),
+  );
   const revealFoldRef = findRevealRef(() => setExpanded(true));
   const senderShellTitle = useQuietThreadShellSelector(folded ? senderRef : null, selectShellTitle);
   const senderTitle = senderShellTitle || row.message.linkedSender?.title.trim();
@@ -1117,6 +1129,7 @@ function UserTimelineRow({
             variant="ghost"
           />
         )}
+        {folded && body.text.trim() ? <ReadAloudButton id={readAloudId} text={body.text} /> : null}
       </div>
     </div>
   );
@@ -1220,6 +1233,7 @@ function UserTimelineRow({
             <div
               ref={folded ? revealFoldRef : undefined}
               hidden={folded && !expanded}
+              data-read-aloud-scroller={folded ? "" : undefined}
               dir={markdownProseDirection(resolvedContext.text)}
               className={cn(
                 folded && "px-3 pb-3",
@@ -1348,7 +1362,23 @@ function UserTimelineRow({
                 </div>
               ) : null}
               {fileCardsOnly || audioOnly ? null : (
-                <div onCopyCapture={onBodyCopyCapture}>
+                <div
+                  onCopyCapture={onBodyCopyCapture}
+                  {...(folded && expanded
+                    ? {
+                        ref: readAloudHighlightRoot(readAloudId),
+                        onMouseMove: (event: React.MouseEvent) =>
+                          hoverReadAloudWord(readAloudId, event.nativeEvent),
+                        onMouseLeave: () => clearReadAloudHover(readAloudId),
+                        onClick: (event: React.MouseEvent) =>
+                          void jumpReadAloudOnClick(
+                            readAloudId,
+                            body.text,
+                            event.nativeEvent,
+                          )?.then(() => toastReadAloudError(readAloudId, gt`Could not read aloud`)),
+                      }
+                    : undefined)}
+                >
                   <CollapsibleUserMessageBody
                     text={body.text}
                     quotes={body.quotes}

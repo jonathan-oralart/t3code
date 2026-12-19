@@ -50,7 +50,8 @@ let highlights: {
   readonly word: Highlight;
   readonly hover: Highlight;
 } | null = null;
-let scroller: HTMLElement | null = null;
+// Innermost first: a message can scroll its own text inside the timeline.
+let scrollers: ReadonlyArray<HTMLElement> = [];
 let readingId: string | null = null;
 let alignedBlock: { root: HTMLElement; start: number; element: HTMLElement } | null = null;
 // The word being read, for the player's way back to it.
@@ -94,14 +95,24 @@ function setAway(next: typeof away) {
   for (const listener of awayListeners) listener();
 }
 
+function sideOutside(
+  rect: { readonly top: number; readonly bottom: number },
+  view: { readonly top: number; readonly bottom: number },
+) {
+  return rect.bottom < view.top ? "above" : rect.top > view.bottom ? "below" : null;
+}
+
 function measureAway() {
   if (!readingId) return setAway(null);
   // Virtualized out of the DOM: it went the way it was last seen going.
-  if (!readingRange || !scroller || !readingRange.startContainer.isConnected)
+  if (!readingRange || scrollers.length === 0 || !readingRange.startContainer.isConnected)
     return setAway(away ?? "below");
   const rect = readingRange.getBoundingClientRect();
-  const view = scroller.getBoundingClientRect();
-  setAway(rect.bottom < view.top ? "above" : rect.top > view.bottom ? "below" : null);
+  for (const scroller of scrollers) {
+    const side = sideOutside(rect, scroller.getBoundingClientRect());
+    if (side) return setAway(side);
+  }
+  setAway(null);
 }
 
 /** Which way the word being read is scrolled out of view, if it is; virtualized away counts. */
@@ -382,6 +393,7 @@ function afterLayoutSettles(then: () => void) {
   let still = 0;
   let frames = 0;
   const check = () => {
+    const scroller = scrollers.at(-1);
     const now = scroller
       ? `${scroller.scrollTop}:${scroller.clientHeight}:${scroller.scrollHeight}`
       : "";
@@ -698,14 +710,24 @@ function range(text: SpokenText, start: number, end: number) {
 }
 
 function scrollToRange(target: Range) {
-  if (!scroller) return;
   const rect = target.getClientRects()[0] ?? target.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return;
-  const view = scroller.getBoundingClientRect();
-  scroller.scrollBy({
-    top: rect.top - (view.top + view.height * RETURN_TARGET),
-    behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
-  });
+  const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? "auto"
+    : "smooth";
+  // Smooth scrolls land later, so an outer scroller aims at where the inner ones will leave the word.
+  let moved = 0;
+  for (const scroller of scrollers) {
+    const view = scroller.getBoundingClientRect();
+    const top = rect.top - moved;
+    if (!sideOutside({ top, bottom: rect.bottom - moved }, view)) continue;
+    const scrollTop = Math.min(
+      Math.max(scroller.scrollTop + top - (view.top + view.height * RETURN_TARGET), 0),
+      scroller.scrollHeight - scroller.clientHeight,
+    );
+    moved += scrollTop - scroller.scrollTop;
+    scroller.scrollTo({ top: scrollTop, behavior });
+  }
 }
 
 // The text moved under the pointer, so the hovered word may no longer be the one under it.
@@ -715,8 +737,15 @@ const onScroll = () => {
 };
 
 function watchScroller(next: HTMLElement | null) {
-  if (next === scroller) return;
-  scroller?.removeEventListener("scroll", onScroll);
-  scroller = next;
-  next?.addEventListener("scroll", onScroll, { passive: true });
+  if (next === (scrollers[0] ?? null)) return;
+  for (const scroller of scrollers) scroller.removeEventListener("scroll", onScroll);
+  const chain: HTMLElement[] = [];
+  for (
+    let element = next;
+    element;
+    element = element.parentElement?.closest<HTMLElement>(SCROLLER_SELECTOR) ?? null
+  )
+    chain.push(element);
+  scrollers = chain;
+  for (const scroller of chain) scroller.addEventListener("scroll", onScroll, { passive: true });
 }

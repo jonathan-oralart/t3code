@@ -2754,6 +2754,13 @@ function renderFeedEntry(
           : null);
       const foldExpanded = foldRowId !== null && (props.expandedWorkRows[foldRowId] ?? false);
       const bubbleBodyVisible = foldRowId === null || foldExpanded;
+      const agentReadAloud =
+        foldRowId !== null && renderedText.trim().length > 0
+          ? {
+              id: `${props.environmentId}:${props.threadId}:${message.id}`,
+              markdown: replaceComposerContextReferences(renderedText, (ref) => ref.label),
+            }
+          : undefined;
       const intentBadge = props.userMessageGrouping.continuesSteer
         ? null
         : resolveUserMessageIntentBadge(
@@ -2997,6 +3004,7 @@ function renderFeedEntry(
                       >
                         <UserMessageContent
                           text={renderedText}
+                          readAloud={agentReadAloud}
                           environmentId={props.environmentId}
                           context={message.context}
                           markdownStyles={styles}
@@ -3087,6 +3095,14 @@ function renderFeedEntry(
                   tintColor={iconSubtleColor}
                 />
               ) : null}
+              {agentReadAloud ? (
+                <ReadAloudButton
+                  id={agentReadAloud.id}
+                  text={agentReadAloud.markdown}
+                  buttonSize={28}
+                  iconSize={13}
+                />
+              ) : null}
             </View>
           ) : null}
         </Animated.View>
@@ -3173,6 +3189,8 @@ type UserMessageContentProps = {
   readonly linkHandlers: MarkdownLinkHandlers;
   readonly renderImage: MarkdownImageRenderer;
   readonly onCancelPendingWorkRowCopy: () => void;
+  /** The text its read-aloud button reads, for messages that have one. */
+  readonly readAloud?: { readonly id: string; readonly markdown: string } | undefined;
 };
 
 function FileQuotePreview({ record }: { readonly record: ReviewCommentContextRecord }) {
@@ -3377,18 +3395,25 @@ function UserMessageMarkdownContent(props: UserMessageContentProps) {
     : undefined;
   if (!text) return null;
   if (!hasReviewComment) {
-    return (
-      <SelectableMarkdownText
-        markdown={text}
-        userMessage
-        contextClipboardFragment={contextClipboardFragment}
-        skills={props.skills}
-        models={models}
-        textStyle={props.markdownStyles.nativeTextStyle}
-        preserveSoftBreaks
-        {...props.linkHandlers}
-        renderImage={props.renderImage}
+    const markdownProps = {
+      markdown: text,
+      userMessage: true,
+      contextClipboardFragment,
+      skills: props.skills,
+      models,
+      textStyle: props.markdownStyles.nativeTextStyle,
+      preserveSoftBreaks: true,
+      ...props.linkHandlers,
+      renderImage: props.renderImage,
+    };
+    // Places read are offsets in the text read, so only a view of that same text can show them.
+    return props.readAloud?.markdown === text ? (
+      <ReadAloudMarkdownText
+        {...markdownProps}
+        readAloud={{ ...props.readAloud, readable: true }}
       />
+    ) : (
+      <SelectableMarkdownText {...markdownProps} />
     );
   }
 
