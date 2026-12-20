@@ -128,6 +128,9 @@ word in the reply, hold Option (Alt on Windows and Linux) and click it, or tap i
 reading is paused, clicking a word also starts it playing again. You can also select text in a reply
 and choose **Read from here**.
 
+On mobile, press and hold the right edge of the thread to speed the reading up to 2× until you let
+go, or to 3× if it already plays at 2× or faster.
+
 System voices run on your device. Grok TTS, OpenRouter, and ElevenLabs send the reply text
 through your selected environment and use API billing. They share the API keys saved for dictation. Choose a model and
 voice, then use the preview to try it. For OpenRouter, you can choose **Sign in with OpenRouter**
