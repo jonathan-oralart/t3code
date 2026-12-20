@@ -1,11 +1,15 @@
 import AVFoundation
 import ExpoModulesCore
 import Foundation
+import MediaPlayer
+import UIKit
 
 /// Audio held before playback starts or resumes after the network falls behind.
 private let jitterSeconds = 0.05
 /// Smallest buffer scheduled once playing, so a trickle of bytes is not thousands of buffers.
 private let chunkSeconds = 0.02
+/// Largest buffer scheduled, as an interrupted one is heard again from its start.
+private let maxBufferSeconds = 0.5
 
 private struct PcmPlayerFailure: Error {
   let message: String
@@ -31,9 +35,10 @@ private final class PcmStreamPlayer {
   private var format: AVAudioFormat?
 
   private(set) var task: URLSessionDataTask?
-  private var url: URL?
-  /// Bumped per stream, so buffers and callbacks of a replaced stream are ignored.
+  /// Bumped per stream or requeue, so callbacks of dropped buffers are ignored.
   private var generation = 0
+  /// Scheduled and not yet heard, kept because an engine the system stops drops them.
+  private var queued: [AVAudioPCMBuffer] = []
   private var carry: UInt8?
   private var pending = Data()
   private var receivedAny = false
@@ -45,8 +50,9 @@ private final class PcmStreamPlayer {
   private var startSeconds = 0.0
   private var scheduledFrames: Int64 = 0
   private var playedFrames: Int64 = 0
-  /// Node frames that played silence while starved, which the clock skips.
-  private var silentFrames: Int64 = 0
+  /// What the clock subtracts from the node's: silence played while starved, less the frames
+  /// heard before the node's timeline last restarted.
+  private var nodeOffset: Int64 = 0
   /// The clock while the node is not running; `playerTime` is nil then.
   private var frozenFrames: Int64 = 0
 
@@ -75,14 +81,13 @@ private final class PcmStreamPlayer {
   private func position() -> Int64 {
     guard running, let nodeTime = node.lastRenderTime, let playerTime = node.playerTime(forNodeTime: nodeTime)
     else { return frozenFrames }
-    let frames = Int64((Double(playerTime.sampleTime) * sampleRate / playerTime.sampleRate).rounded()) - silentFrames
+    let frames = Int64((Double(playerTime.sampleTime) * sampleRate / playerTime.sampleRate).rounded()) - nodeOffset
     return min(max(frames, 0), scheduledFrames)
   }
 
   /// Opens `url`, replacing any stream; keeps whether playback was requested.
   func open(url: URL, startSeconds: Double, session: URLSession) {
     reset()
-    self.url = url
     self.startSeconds = startSeconds
     var request = URLRequest(url: url)
     request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -100,12 +105,13 @@ private final class PcmStreamPlayer {
     running = false
     carry = nil
     pending = Data()
+    queued = []
     receivedAny = false
     streamEnded = false
     finished = false
     scheduledFrames = 0
     playedFrames = 0
-    silentFrames = 0
+    nodeOffset = 0
     frozenFrames = 0
   }
 
@@ -126,9 +132,9 @@ private final class PcmStreamPlayer {
 
   /// Stops sound but keeps the stream and position, as when the system takes the audio away.
   func interrupt() {
-    guard wantsPlay else { return }
+    guard wantsPlay, !finished else { return }
     wantsPlay = false
-    halt()
+    requeue()
     module.emitStatus(self, pausedNatively: true)
   }
 
@@ -146,16 +152,24 @@ private final class PcmStreamPlayer {
     engine.stop()
   }
 
-  /// The engine stopped itself after a route or format change, taking its scheduled audio with
-  /// it; the stream is opened again where it was, as players that cannot seek it do.
-  func engineConfigurationChanged(session: URLSession) {
-    guard !finished, let url, scheduledFrames > 0 || task != nil else { return }
-    let seconds = currentTime
-    guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
-    components.queryItems = (components.queryItems ?? []).filter { $0.name != "at" } + [URLQueryItem(name: "at", value: String(seconds))]
-    guard let reopened = components.url else { return }
-    open(url: reopened, startSeconds: seconds, session: session)
+  /// The engine stopped itself after a route or format change, taking its scheduled audio with it.
+  func engineConfigurationChanged() {
+    guard !finished, scheduledFrames > 0 else { return }
+    requeue()
+    startIfReady()
     module.emitStatus(self)
+  }
+
+  /// Stops the node and schedules what was not heard again, ready to play. The environment may no
+  /// longer have the audio, so it comes from memory.
+  private func requeue() {
+    generation += 1
+    node.stop()
+    engine.stop()
+    running = false
+    nodeOffset = -playedFrames
+    frozenFrames = playedFrames
+    for buffer in queued { scheduleOnNode(buffer) }
   }
 
   func owns(_ engine: AVAudioEngine) -> Bool {
@@ -241,7 +255,10 @@ private final class PcmStreamPlayer {
     let ahead = scheduledFrames - playedFrames
     let threshold = Int(sampleRate * (ahead == 0 ? jitterSeconds : chunkSeconds)) * 2
     if pending.count >= threshold || (streamEnded && !pending.isEmpty) {
-      schedule(pending, format: format)
+      let size = Int(sampleRate * maxBufferSeconds) * 2
+      for start in stride(from: 0, to: pending.count, by: size) {
+        schedule(pending.dropFirst(start).prefix(size), format: format)
+      }
       pending = Data()
     }
     startIfReady()
@@ -260,16 +277,24 @@ private final class PcmStreamPlayer {
       }
     }
     scheduledFrames += Int64(frames)
+    queued.append(buffer)
+    scheduleOnNode(buffer)
+  }
+
+  private func scheduleOnNode(_ buffer: AVAudioPCMBuffer) {
     let current = generation
     node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
       guard let self else { return }
-      self.module.queue.async { self.didPlay(frames: Int64(frames), generation: current) }
+      self.module.queue.async { self.didPlay(generation: current) }
     }
   }
 
-  private func didPlay(frames: Int64, generation: Int) {
+  private func didPlay(generation: Int) {
     guard generation == self.generation else { return }
-    playedFrames += frames
+    // An engine the system stopped reports what it dropped as played; `requeue` follows.
+    if running && !engine.isRunning { return }
+    guard !queued.isEmpty else { return }
+    playedFrames += Int64(queued.removeFirst().frameLength)
     guard playedFrames >= scheduledFrames else { return }
     if streamEnded && pending.isEmpty {
       finishIfDone()
@@ -278,8 +303,8 @@ private final class PcmStreamPlayer {
     // Starved: pause the timeline so the clock does not run ahead over silence.
     guard running else { return }
     if let nodeTime = node.lastRenderTime, let playerTime = node.playerTime(forNodeTime: nodeTime) {
-      let frames = Int64((Double(playerTime.sampleTime) * sampleRate / playerTime.sampleRate).rounded()) - silentFrames
-      silentFrames += max(0, frames - scheduledFrames)
+      let frames = Int64((Double(playerTime.sampleTime) * sampleRate / playerTime.sampleRate).rounded()) - nodeOffset
+      nodeOffset += max(0, frames - scheduledFrames)
     }
     frozenFrames = scheduledFrames
     node.pause()
@@ -315,6 +340,66 @@ private final class PcmStreamPlayer {
   }
 }
 
+private struct NowPlayingInfo: Record {
+  @Field var title: String = ""
+  @Field var artist: String = ""
+  @Field var playing: Bool = false
+}
+
+/// Puts audio that expo-audio does not play on the lock screen, and takes its controls and the
+/// headphones' to JS. Used on the main queue.
+private final class NowPlaying {
+  private let onCommand: (String) -> Void
+  private var targets: [(MPRemoteCommand, Any)] = []
+  private lazy var artwork: MPMediaItemArtwork? = {
+    let icons = Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any]
+    let primary = icons?["CFBundlePrimaryIcon"] as? [String: Any]
+    guard let name = (primary?["CFBundleIconFiles"] as? [String])?.last, let icon = UIImage(named: name)
+    else { return nil }
+    return MPMediaItemArtwork(boundsSize: icon.size) { _ in icon }
+  }()
+
+  init(onCommand: @escaping (String) -> Void) {
+    self.onCommand = onCommand
+  }
+
+  func show(_ info: NowPlayingInfo) {
+    let center = MPRemoteCommandCenter.shared()
+    if targets.isEmpty {
+      for (command, name) in [
+        (center.playCommand, "play"), (center.pauseCommand, "pause"), (center.togglePlayPauseCommand, "toggle"),
+      ] {
+        command.isEnabled = true
+        targets.append((command, command.addTarget { [weak self] _ in
+          self?.onCommand(name)
+          return .success
+        }))
+      }
+    }
+    var entry: [String: Any] = [
+      MPMediaItemPropertyTitle: info.title,
+      MPMediaItemPropertyArtist: info.artist,
+      MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+      // Speech is played while it is made, so it has no length to show.
+      MPNowPlayingInfoPropertyIsLiveStream: true,
+      MPNowPlayingInfoPropertyPlaybackRate: info.playing ? 1.0 : 0.0,
+    ]
+    entry[MPMediaItemPropertyArtwork] = artwork
+    MPNowPlayingInfoCenter.default().nowPlayingInfo = entry
+  }
+
+  func hide() {
+    // Nothing of ours is there, so the entry may be another player's.
+    guard !targets.isEmpty else { return }
+    for (command, target) in targets {
+      command.removeTarget(target)
+      command.isEnabled = false
+    }
+    targets.removeAll()
+    MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+  }
+}
+
 /// Streams raw mono s16le PCM over one HTTP request into AVAudioEngine, so read aloud starts
 /// without AVPlayer's probe, reconnect, and MP3 pre-roll. The audio session is configured and
 /// activated by JS (`audioSession.ts`) before `play`, as for expo-audio players.
@@ -326,10 +411,14 @@ public final class T3PcmPlayerModule: Module {
   private var nextId = 1
   private var session: URLSession?
   private var observers: [NSObjectProtocol] = []
+  private lazy var nowPlaying = NowPlaying { [weak self] command in
+    self?.stayAwake()
+    self?.emit("onRemoteCommand", ["command": command])
+  }
 
   public func definition() -> ModuleDefinition {
     Name("T3PcmPlayer")
-    Events("onStatusChange", "onFinish", "onError")
+    Events("onStatusChange", "onFinish", "onError", "onInterruption", "onRemoteCommand")
 
     OnCreate {
       self.observe()
@@ -378,7 +467,14 @@ public final class T3PcmPlayerModule: Module {
       }
     }
 
+    Function("setNowPlaying") { (info: NowPlayingInfo?) in
+      DispatchQueue.main.async {
+        if let info { self.nowPlaying.show(info) } else { self.nowPlaying.hide() }
+      }
+    }
+
     OnDestroy {
+      DispatchQueue.main.async { [nowPlaying = self.nowPlaying] in nowPlaying.hide() }
       self.queue.sync {
         for player in self.players.values { player.release() }
         self.players.removeAll()
@@ -403,15 +499,37 @@ public final class T3PcmPlayerModule: Module {
     return session
   }
 
+  /// iOS suspends a paused app again as soon as it has handled a command or a notification, which
+  /// is before JS has started the sound. Called on the main queue.
+  private func stayAwake() {
+    let application = UIApplication.shared
+    var task = UIBackgroundTaskIdentifier.invalid
+    let end = {
+      guard task != .invalid else { return }
+      application.endBackgroundTask(task)
+      task = .invalid
+    }
+    task = application.beginBackgroundTask(expirationHandler: end)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: end)
+  }
+
   private func observe() {
     let center = NotificationCenter.default
     observers.append(
       center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] note in
         guard let self,
           let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-          AVAudioSession.InterruptionType(rawValue: raw) == .began
+          let type = AVAudioSession.InterruptionType(rawValue: raw)
         else { return }
+        let began = type == .began
+        // Posted on the main queue.
+        if !began { self.stayAwake() }
+        let options = AVAudioSession.InterruptionOptions(
+          rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
         self.queue.async {
+          // Sent before the players' own status, which JS would take for a pause.
+          self.emit("onInterruption", ["began": began, "shouldResume": !began && options.contains(.shouldResume)])
+          guard began else { return }
           for player in self.players.values { player.interrupt() }
         }
       })
@@ -430,10 +548,9 @@ public final class T3PcmPlayerModule: Module {
       center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil) { [weak self] note in
         guard let self, let engine = note.object as? AVAudioEngine else { return }
         self.queue.async {
-          let session = self.urlSession()
           // Other modules run engines of their own.
           for player in self.players.values where player.owns(engine) {
-            player.engineConfigurationChanged(session: session)
+            player.engineConfigurationChanged()
           }
         }
       })

@@ -24,6 +24,24 @@ import { runSpeech } from "../voice-input/voiceDestination";
 import { pcmAudioPlayer } from "../../native/pcmAudioPlayer";
 import { createPcmStreamPlayer, type ReadAloudPlayer } from "./pcmStreamPlayer";
 
+const LOCK_SCREEN = { title: "T3 Code", artist: "Read aloud" };
+// Whether the reading is on the lock screen through `pcmAudioPlayer` rather than expo-audio.
+let onLockScreen = false;
+
+function showOnLockScreen(active: boolean) {
+  if (active === onLockScreen) return;
+  onLockScreen = active;
+  updateLockScreen();
+}
+
+/** Follows the reading, not its players, so the controls stay between a long reply's chunks. */
+function updateLockScreen() {
+  if (!onLockScreen) return pcmAudioPlayer?.setNowPlaying(null);
+  const { status } = readAloudController.getSnapshot();
+  if (status === "idle" || status === "error") showOnLockScreen(false);
+  else pcmAudioPlayer?.setNowPlaying({ ...LOCK_SCREEN, playing: status !== "paused" });
+}
+
 function pauseInBackground(settings: ReadAloudSettings) {
   const shouldPause = !settings.backgroundPlayback && AppState.currentState !== "active";
   if (shouldPause) readAloudController.pause();
@@ -89,20 +107,26 @@ function systemPlayback(text: string, settings: ReadAloudSettings): SpeechPlayba
   const session = createAudioPlaybackSession(
     player,
     false,
-    (requested) => {
-      if (!requested) readAloudController.pause();
+    (requested, reason) => {
+      if (requested) return;
+      if (reason === "focus-loss") showOnLockScreen(false);
+      readAloudController.pause();
     },
     settings.backgroundPlayback,
+    // Lock-screen Play needs the session a paused reading had.
+    Platform.OS === "ios" && settings.backgroundPlayback,
+    true,
   );
   return {
     play: async () => {
       if (pauseInBackground(settings)) return;
+      if (settings.backgroundPlayback) showOnLockScreen(true);
       if (!(await session.play())) throw new Error("Finish recording before reading aloud.");
     },
     pause: () => session.pause(),
     stop: () => {
       stopWatching();
-      session.pause();
+      session.stop();
       generation++;
       void Speech.stop().catch(() => {});
       done();
@@ -189,7 +213,12 @@ export const readAloudController = createReadAloudController(
     signal.throwIfAborted();
     const mp3Player = () => createAudioPlayer(file?.uri ?? speech.url, { updateInterval: 500 });
     const player: ReadAloudPlayer = pcm
-      ? createPcmStreamPlayer(pcm, { url: speech.url, urlAt: speech.urlAt, fallback: mp3Player })
+      ? createPcmStreamPlayer(pcm, {
+          url: speech.url,
+          urlAt: speech.urlAt,
+          fallback: mp3Player,
+          showOnLockScreen,
+        })
       : mp3Player();
     if (rate !== 1) player.setPlaybackRate(rate);
     // Where in the speech the player's audio starts: Android opens it again to seek.
@@ -205,13 +234,16 @@ export const readAloudController = createReadAloudController(
       false,
       (requested, reason) => {
         if (!requested) {
-          if (reason !== "pause") player.setActiveForLockScreen(false);
+          // A stream's controls outlast it, until `updateLockScreen` sees the reading end.
+          if (reason === "focus-loss" || (reason === "stop" && !onLockScreen))
+            player.setActiveForLockScreen(false);
           readAloudController.pause();
         }
       },
       settings.backgroundPlayback,
       // Native lock-screen Play bypasses JS, so a paused player must keep revocable ownership.
       settings.backgroundPlayback,
+      true,
     );
     let timed: ReturnType<typeof speech.timedWords> | null = null;
     // The environment measures the loudness: iOS cannot tap a stream of unknown length, and
@@ -259,8 +291,7 @@ export const readAloudController = createReadAloudController(
       cached: speech.cached,
       play: async () => {
         if (pauseInBackground(settings)) return;
-        if (settings.backgroundPlayback)
-          player.setActiveForLockScreen(true, { title: "T3 Code", artist: "Read aloud" });
+        if (settings.backgroundPlayback) player.setActiveForLockScreen(true, LOCK_SCREEN);
         if (!(await session.play())) throw new Error("Finish recording before reading aloud.");
       },
       pause: () => session.pause(),
@@ -305,3 +336,29 @@ export const readAloudController = createReadAloudController(
   prepareReadAloudMath,
   environmentReadAloud.prewarm,
 );
+
+// Siri reading a notification, a call, or a navigation prompt takes the audio on iOS. Only a
+// reading it stopped comes back; one paused before, or moved on from since, stays as it is.
+let interrupted = false;
+readAloudController.subscribe(() => {
+  if (readAloudController.getSnapshot().status !== "paused") interrupted = false;
+});
+readAloudController.subscribe(() => {
+  if (onLockScreen) updateLockScreen();
+});
+pcmAudioPlayer?.addListener("onRemoteCommand", ({ command }) => {
+  const paused = readAloudController.getSnapshot().status === "paused";
+  if (command === "play" || (command === "toggle" && paused)) void readAloudController.resume();
+  else readAloudController.pause();
+});
+pcmAudioPlayer?.addListener("onInterruption", ({ began, shouldResume }) => {
+  if (began) {
+    if (readAloudController.getSnapshot().status !== "playing") return;
+    readAloudController.pause();
+    interrupted = true;
+    return;
+  }
+  const resume = interrupted && shouldResume;
+  interrupted = false;
+  if (resume) void readAloudController.resume();
+});

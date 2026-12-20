@@ -50,6 +50,8 @@ export function createPcmStreamPlayer(
     readonly url: string;
     readonly urlAt: (seconds: number) => string;
     readonly fallback: () => AudioPlayer;
+    /** Shows the stream on the lock screen, where expo-audio shows only its own players. */
+    readonly showOnLockScreen: (active: boolean) => void;
   },
 ): ReadAloudPlayer {
   const id = native.create();
@@ -92,6 +94,7 @@ export function createPcmStreamPlayer(
     const player = options.fallback();
     fallback = player;
     if (rate !== 1) player.setPlaybackRate(rate);
+    options.showOnLockScreen(false);
     if (lockScreen) player.setActiveForLockScreen(lockScreen.active, lockScreen.metadata);
     player.addListener("playbackStatusUpdate", notify);
     if (wantsPlay) player.play();
@@ -146,9 +149,9 @@ export function createPcmStreamPlayer(
       else native.setPlaybackRate(id, next);
     },
     setActiveForLockScreen(active, metadata) {
-      // Lock-screen controls come with expo-audio's player; the PCM stream has none.
       lockScreen = { active, metadata };
-      fallback?.setActiveForLockScreen(active, metadata);
+      if (fallback) fallback.setActiveForLockScreen(active, metadata);
+      else options.showOnLockScreen(active);
     },
     async seekTo(seconds) {
       if (fallback) return fallback.seekTo(seconds);

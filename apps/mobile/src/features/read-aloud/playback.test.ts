@@ -44,6 +44,18 @@ vi.mock("expo-file-system", () => ({
     })),
   }),
 }));
+const native = vi.hoisted(() => ({
+  listeners: new Map<string, (event: never) => void>(),
+  setNowPlaying: vi.fn(),
+}));
+vi.mock("../../native/pcmAudioPlayer", () => ({
+  pcmAudioPlayer: {
+    setNowPlaying: native.setNowPlaying,
+    addListener: (event: string, listener: (event: never) => void) => {
+      native.listeners.set(event, listener);
+    },
+  },
+}));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "uuid" }));
 vi.mock("../../state/atom-registry", async () => {
   const Option = await import("effect/Option");
@@ -357,4 +369,54 @@ it("reads an iOS stream again from the current word at a new speed", async () =>
     unsubscribe();
     readAloudController.stop();
   }
+});
+
+it("resumes after an iOS interruption only what it stopped, and follows the lock screen", async () => {
+  const send = (event: string, body: unknown) => native.listeners.get(event)!(body as never);
+  const status = () => readAloudController.getSnapshot().status;
+  const reached = (wanted: string) =>
+    new Promise<void>((resolve) => {
+      const unsubscribe = readAloudController.subscribe(() => {
+        if (status() !== wanted) return;
+        unsubscribe();
+        resolve();
+      });
+    });
+  vi.mocked(Speech.speak).mockImplementation(() => {});
+  let playing = reached("playing");
+  const run = readAloudController.start("interrupted", "reply", {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    provider: "system",
+  });
+  try {
+    await playing;
+    expect(setAudioModeAsync).toHaveBeenLastCalledWith(
+      expect.objectContaining({ spokenAudio: true, interruptionMode: "doNotMix" }),
+    );
+    expect(native.setNowPlaying).toHaveBeenLastCalledWith(
+      expect.objectContaining({ playing: true }),
+    );
+
+    playing = reached("playing");
+    send("onInterruption", { began: true, shouldResume: false });
+    expect(status()).toBe("paused");
+    send("onInterruption", { began: false, shouldResume: true });
+    await playing;
+
+    send("onRemoteCommand", { command: "toggle" });
+    expect(native.setNowPlaying).toHaveBeenLastCalledWith(
+      expect.objectContaining({ playing: false }),
+    );
+    send("onInterruption", { began: true, shouldResume: false });
+    send("onInterruption", { began: false, shouldResume: true });
+    expect(status()).toBe("paused");
+
+    playing = reached("playing");
+    send("onRemoteCommand", { command: "play" });
+    await playing;
+  } finally {
+    readAloudController.stop();
+    await run;
+  }
+  expect(native.setNowPlaying).toHaveBeenLastCalledWith(null);
 });

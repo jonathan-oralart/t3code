@@ -67,6 +67,7 @@ export function activateAudioSession(
     readonly allowBluetoothRecording?: boolean;
     readonly backgroundPlayback?: boolean;
     readonly mixWithOthers?: boolean;
+    readonly spokenAudio?: boolean;
   } = {},
 ): Promise<boolean> {
   return enqueue(async () => {
@@ -81,6 +82,7 @@ export function activateAudioSession(
       interruptionMode: options.mixWithOthers ? "mixWithOthers" : "doNotMix",
       playsInSilentMode: true,
       shouldPlayInBackground: options.backgroundPlayback ?? false,
+      ...(options.spokenAudio ? { spokenAudio: true } : {}),
     });
     if (!isAudioSessionOwner(token)) return false;
     await setIsAudioActiveAsync(true);
@@ -115,6 +117,7 @@ export function createAudioPlaybackSession(
   onRequestedChange?: (requested: boolean, reason?: "pause" | "focus-loss" | "stop") => void,
   backgroundPlayback = false,
   retainSessionOnPause = false,
+  spokenAudio = false,
 ) {
   let token: AudioSessionToken | null = null;
   const stopPlayer = () => {
@@ -154,7 +157,13 @@ export function createAudioPlaybackSession(
       if (!current) return false;
       try {
         await prepare?.();
-        if (!(await activateAudioSession(current, { nativePlayback, backgroundPlayback })))
+        if (
+          !(await activateAudioSession(current, {
+            nativePlayback,
+            backgroundPlayback,
+            spokenAudio,
+          }))
+        )
           return true;
         if (token !== current || !isAudioSessionOwner(current)) return true;
         player.play();

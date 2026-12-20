@@ -6,6 +6,10 @@ interface PcmPlayerStatus {
 }
 
 interface PcmPlayerEvents {
+  /** The system took the app's audio or gave it back, whichever player was using it. */
+  readonly onInterruption: { readonly began: boolean; readonly shouldResume: boolean };
+  /** The lock screen, Control Center, or headphones. */
+  readonly onRemoteCommand: { readonly command: "play" | "pause" | "toggle" };
   readonly onStatusChange: PcmPlayerStatus & {
     readonly id: number;
     /** The system stopped the sound: an interruption, or headphones unplugged. */
@@ -33,6 +37,8 @@ export interface PcmAudioPlayerModule {
   setPlaybackRate(id: number, rate: number): void;
   getStatus(id: number): PcmPlayerStatus;
   release(id: number): void;
+  /** Shows audio that expo-audio does not play on the lock screen; null takes it off. */
+  setNowPlaying(info: { title: string; artist: string; playing: boolean } | null): void;
   addListener<K extends keyof PcmPlayerEvents>(
     event: K,
     listener: (event: PcmPlayerEvents[K]) => void,

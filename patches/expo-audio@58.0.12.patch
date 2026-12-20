@@ -364,15 +364,17 @@ index 0000000000000000000000000000000000000000..4dd0567e2170770e9b0f6a17dc4581bc
 +  }
 +}
 diff --git a/build/Audio.types.d.ts b/build/Audio.types.d.ts
-index 332b0c2f38310616c6bff64cb86fc8d5688d1280..ae3937de9f8c3f6af880c9dadbc27b9510d18215 100644
+index 332b0c2f38310616c6bff64cb86fc8d5688d1280..ea5feee5b7f6d963399ff6d9516b384aff50b0c6 100644
 --- a/build/Audio.types.d.ts
 +++ b/build/Audio.types.d.ts
-@@ -613,6 +613,8 @@ export type AudioMode = {
+@@ -613,6 +613,10 @@ export type AudioMode = {
       * @default false
       */
      shouldRouteThroughEarpiece: boolean;
 +    /** On iOS, disabling Bluetooth input still allows Bluetooth playback. */
 +    allowBluetoothRecording?: boolean;
++    /** On iOS, pause for spoken prompts and announced notifications instead of ducking under them. */
++    spokenAudio?: boolean;
      /**
       * Whether audio recording should continue when the app moves to the background.
       *
@@ -401,7 +403,7 @@ index 0d63c9b949cfae7a101902fc3bb70fcf46094f68..a312b8fcdaf728220db3d6c04d92fd78
       * Replaces the current audio source with a new one.
       */
 diff --git a/ios/AudioModule.swift b/ios/AudioModule.swift
-index 6d26c72148005a36361168310dca6ebdeead8d85..040092bd069216bd7e55d923962e2c312111c71f 100644
+index 6d26c72148005a36361168310dca6ebdeead8d85..392ec070f7fbab55d7574b985ebd2cf5f139aa1e 100644
 --- a/ios/AudioModule.swift
 +++ b/ios/AudioModule.swift
 @@ -6,6 +6,7 @@ public class AudioModule: Module {
@@ -457,7 +459,7 @@ index 6d26c72148005a36361168310dca6ebdeead8d85..040092bd069216bd7e55d923962e2c31
            deactivateSessionOnFailure: deactivateSessionOnFailure
          )
          recordSessionActive(true)
-@@ -895,11 +907,15 @@ public class AudioModule: Module {
+@@ -895,22 +907,23 @@ public class AudioModule: Module {
          if !mode.shouldRouteThroughEarpiece {
            categoryOptions.insert(.defaultToSpeaker)
          }
@@ -475,7 +477,20 @@ index 6d26c72148005a36361168310dca6ebdeead8d85..040092bd069216bd7e55d923962e2c31
        }
  #endif
  
-@@ -960,6 +976,7 @@ public class AudioModule: Module {
+       sessionOptions = categoryOptions
+     }
+ 
+-    if sessionOptions.isEmpty {
+-      try session.setCategory(category, mode: .default)
+-    } else {
+-      try session.setCategory(category, options: sessionOptions)
+-    }
++    let sessionMode: AVAudioSession.Mode = mode.spokenAudio && category == .playback ? .spokenAudio : .default
++    try session.setCategory(category, mode: sessionMode, options: sessionOptions)
+   }
+ 
+   private func canStartPlayback() -> Bool {
+@@ -960,6 +973,7 @@ public class AudioModule: Module {
      sessionQueue.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in
        guard let self,
          self.sessionIsActive,
@@ -533,14 +548,15 @@ index 198fe6dc95b564ff3916657f14ea67fc44d2e424..9e8f37a0256aaef7c0fc080caf6bbb8f
      ])
    }
 diff --git a/ios/AudioRecords.swift b/ios/AudioRecords.swift
-index 7b8b42175d2dceb0be8d178d91b69465c5a84c09..9caf2e2ea969943f4f40f675967e6ec1bff3f70f 100644
+index 7b8b42175d2dceb0be8d178d91b69465c5a84c09..cc885012b095ccca812638e25cdee754b7064d38 100644
 --- a/ios/AudioRecords.swift
 +++ b/ios/AudioRecords.swift
-@@ -6,6 +6,7 @@ struct AudioMode: Record {
+@@ -6,6 +6,8 @@ struct AudioMode: Record {
    @Field var allowsRecording: Bool = false
    @Field var shouldPlayInBackground: Bool = false
    @Field var shouldRouteThroughEarpiece: Bool = false
 +  @Field var allowBluetoothRecording: Bool = true
++  @Field var spokenAudio: Bool = false
    @Field var allowsBackgroundRecording: Bool = false
  }
  
@@ -561,15 +577,17 @@ index 41f63da33bd9acf0926944605fc9dfcc4721dd88..048a8f529ea6ba6e0653c8399e52d4f4
      if let currentInputs = AVAudioSession.sharedInstance().availableInputs {
        for desc in currentInputs where desc.uid == input {
 diff --git a/src/Audio.types.ts b/src/Audio.types.ts
-index fe5f5c3a08d2be39b0fdb1da6ae6b158931cac4c..a5538db8d9118cd4fcb0ddb17b14137dc8826207 100644
+index fe5f5c3a08d2be39b0fdb1da6ae6b158931cac4c..e9c59417c5268f3c0c11786c1186c35a76fe87da 100644
 --- a/src/Audio.types.ts
 +++ b/src/Audio.types.ts
-@@ -646,6 +646,8 @@ export type AudioMode = {
+@@ -646,6 +646,10 @@ export type AudioMode = {
     * @default false
     */
    shouldRouteThroughEarpiece: boolean;
 +  /** On iOS, disabling Bluetooth input still allows Bluetooth playback. */
 +  allowBluetoothRecording?: boolean;
++  /** On iOS, pause for spoken prompts and announced notifications instead of ducking under them. */
++  spokenAudio?: boolean;
    /**
     * Whether audio recording should continue when the app moves to the background.
     *
