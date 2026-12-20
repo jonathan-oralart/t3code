@@ -11,6 +11,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useSyncExternalStore } from
 import type { ViewInstance } from "react-native";
 import Animated, { FadeInDown, FadeOut } from "react-native-reanimated";
 
+import type { AppBarAction } from "../../components/ui/AppBar.types";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import {
   useContentBottomInset,
@@ -34,7 +35,7 @@ import { isMarkdownPreviewFile } from "./filePath";
 
 /**
  * Reads a Markdown or text file aloud, as the web file preview does: the reading's id, or null for
- * other files, and its entry in the File actions menu. The reading stops when the file closes or
+ * other files, and its button in the file header. The reading stops when the file closes or
  * changes, since its words and highlights no longer match.
  */
 export function useFileReadAloud(file: {
@@ -78,8 +79,7 @@ export function useFileReadAloud(file: {
   return {
     id,
     action: {
-      id: "read-aloud",
-      title:
+      accessibilityLabel:
         action === "cancel"
           ? gt`Cancel speech generation`
           : action === "stop"
@@ -87,13 +87,13 @@ export function useFileReadAloud(file: {
             : action === "resume"
               ? gt`Resume reading`
               : gt`Read aloud`,
-      icon: "speaker.wave.2",
-      inline: false,
-      onPress: async () => {
-        await readAloudController.toggle(id, text, settings);
-        alertReadAloudError(id, gt`Could not read aloud`);
+      icon: action === "read" || action === "resume" ? "speaker.wave.2" : "stop.fill",
+      onPress: () => {
+        void readAloudController
+          .toggle(id, text, settings)
+          .then(() => alertReadAloudError(id, gt`Could not read aloud`));
       },
-    } as const,
+    } satisfies AppBarAction,
   };
 }
 
@@ -233,4 +233,12 @@ export function useFileReadAloudList(
     readAloudChunks,
     onScroll: id ? readAloudFeedScrolled : undefined,
   };
+}
+
+/** The file header's buttons, with read aloud first so it is one tap away. */
+export function withFileReadAloudAction(
+  readAloud: AppBarAction | null | undefined,
+  actions: ReadonlyArray<AppBarAction> | undefined,
+): ReadonlyArray<AppBarAction> | undefined {
+  return readAloud ? [readAloud, ...(actions ?? [])] : actions;
 }

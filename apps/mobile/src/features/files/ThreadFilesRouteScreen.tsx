@@ -65,7 +65,12 @@ import { fileReturnToThreadAction } from "../threads/thread-inspector-navigation
 import { ThreadRouteScreen } from "../threads/ThreadRouteScreen";
 import { FilePreviewLoading, FilePreviewNotice } from "./FilePreviewFeedback";
 import { FileMarkdownPreview } from "./FileMarkdownPreview";
-import { FileReadAloudScreenContent, useFileReadAloud } from "./fileReadAloud";
+import {
+  FileReadAloudScreenContent,
+  useFileReadAloud,
+  withFileReadAloudAction,
+} from "./fileReadAloud";
+import type { AppBarAction } from "../../components/ui/AppBar.types";
 import { FileTreeBrowser } from "./FileTreeBrowser";
 import { useFileTreeEntries } from "./useFileTreeEntries";
 import { preloadWorkspaceFileContents } from "./preload-workspace-file";
@@ -139,6 +144,7 @@ function FileHeader(props: {
     readonly inline: boolean;
     readonly onPress: () => unknown;
   }>;
+  readonly readAloudAction?: AppBarAction | null;
 }) {
   const { toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
   const gt = useGT();
@@ -159,7 +165,8 @@ function FileHeader(props: {
             }
           : undefined
       }
-      actions={
+      actions={withFileReadAloudAction(
+        props.readAloudAction,
         props.fileInspectorSupported
           ? [
               {
@@ -171,8 +178,8 @@ function FileHeader(props: {
                 onPress: toggleAuxiliaryPane,
               },
             ]
-          : undefined
-      }
+          : undefined,
+      )}
       menus={[
         {
           title: gt`File actions`,
@@ -997,7 +1004,6 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             },
           } as const)
         : null,
-      readAloud.action,
       resolvedActiveMode === "source"
         ? ({
             id: "word-wrap",
@@ -1213,6 +1219,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
         onBack={handleBack}
         onReturnToThread={handleReturnToThread}
         actions={fileMenuActions}
+        readAloudAction={readAloud.action}
       />
       <FileReadAloudScreenContent readAloudId={readAloud.id}>
         <FileContent
