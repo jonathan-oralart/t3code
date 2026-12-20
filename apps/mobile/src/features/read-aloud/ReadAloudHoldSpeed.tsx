@@ -1,7 +1,7 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import { useGT } from "gt-react-native";
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useState, useSyncExternalStore, type ReactNode } from "react";
 import { View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
@@ -44,18 +44,31 @@ export function ReadAloudHoldSpeed(props: {
   const enabled = readingId !== null && heldSpeed > speed;
   const boostedId = held && enabled ? readingId : null;
 
+  const setSpeed = useEffectEvent((id: string, next: number) => {
+    void readAloudController
+      .setSpeed(next)
+      ?.then(() => alertReadAloudError(id, gt`Could not read aloud`));
+  });
+  // Reads the speed saved by then, which the player's menu can change during a hold.
+  const restoreSpeed = useEffectEvent((id: string) => setSpeed(id, speed));
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the cleanup puts the player's speed back however the hold ends: release, pause, or leaving the thread
   useEffect(() => {
     if (boostedId === null) return;
-    const setSpeed = (next: number) =>
-      void readAloudController
-        .setSpeed(next)
-        ?.then(() => alertReadAloudError(boostedId, gt`Could not read aloud`));
-    setSpeed(heldSpeed);
-    return () => {
-      if (readAloudController.getSnapshot().id === boostedId) setSpeed(speed);
+    // A speed set while a chunk loads starts its speech over, so a hold begun then waits for it.
+    let boosted = false;
+    const boost = () => {
+      if (boosted || readAloudController.getSnapshot().status !== "playing") return;
+      boosted = true;
+      setSpeed(boostedId, heldSpeed);
     };
-  }, [boostedId, heldSpeed, speed, gt]);
+    const unsubscribe = readAloudController.subscribe(boost);
+    boost();
+    return () => {
+      unsubscribe();
+      if (boosted && readAloudController.getSnapshot().id === boostedId) restoreSpeed(boostedId);
+    };
+  }, [boostedId, heldSpeed]);
 
   // A pan, unlike a long press, lets the finger drift once the hold has started.
   // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
@@ -63,10 +76,11 @@ export function ReadAloudHoldSpeed(props: {
     .enabled(enabled)
     .hitSlop({ right: 0, width: HOLD_EDGE_WIDTH })
     .activateAfterLongPress(HOLD_DELAY_MS)
+    // Android's default distance can start the hold from a scroll before the delay is up.
+    .minDistance(10_000)
     .shouldCancelWhenOutside(false)
     .runOnJS(true)
     .onStart(() => {
-      if (readAloudController.getSnapshot().status !== "playing") return;
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       setHeld(true);
     })
