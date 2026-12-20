@@ -34,6 +34,7 @@ function contextAfter(suffix: string) {
 export function AssistantCitationSheet(props: {
   readonly citation: AssistantCitation;
   readonly onClose: () => void;
+  readonly autoFocusComment?: boolean;
   readonly onRemove?: () => void;
   readonly onCommentChange?: (comment: string) => void;
   readonly canChangeComment?: (comment: string) => boolean;
@@ -83,6 +84,7 @@ export function AssistantCitationSheet(props: {
               accessibilityLabel={gt`Comment on quote`}
               placeholder={gt`Add an optional comment…`}
               placeholderTextColorClassName="accent-foreground-muted"
+              autoFocus={props.autoFocusComment}
               multiline
               maxLength={ASSISTANT_CITATION_MAX_COMMENT_LENGTH}
               value={comment}

@@ -21,6 +21,7 @@ import {
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
 import { AssistantCitationSheet } from "./AssistantCitationSheet";
+import { useComposerCitationSheetRequests } from "./composerCitationSheetRequest";
 import { ComposerEditor as NativeComposerEditor } from "../native/T3ComposerEditor";
 import type { ComposerEditorProps as NativeComposerEditorProps } from "../native/T3ComposerEditor";
 import {
@@ -110,6 +111,9 @@ export function ComposerEditor({
     generation: number;
   } | null>(null);
   const selected = opened && opened.generation === readResetGeneration() ? opened : null;
+  const isCiteRequest = useComposerCitationSheetRequests(draftKey, (opening) =>
+    setOpened({ ...opening, generation: readResetGeneration() }),
+  );
   const linkedEnvironments = useLinkedEnvironments(environmentId ?? null);
   const models = useModelMentions(environmentId ?? draft.project?.environmentId, props.value);
   const contextImports = useAtomValue(composerContextImportsAtom);
@@ -340,6 +344,7 @@ export function ComposerEditor({
       {selectedCitation ? (
         <AssistantCitationSheet
           citation={selectedCitation}
+          autoFocusComment={isCiteRequest(selected)}
           onClose={() => setOpened(null)}
           onRemove={removeSelected}
           onCommentChange={commentSelectedCitation}

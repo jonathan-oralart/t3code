@@ -161,6 +161,7 @@ import { assistantCitationDraftWithinLimit } from "../../lib/composerContext";
 import type { AttachPreviewFile } from "../../lib/mediaActionsSource";
 import type { ComposerMediaSource } from "../../lib/composerImages";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
+import { openCitedQuoteSheet } from "../../components/composerCitationSheetRequest";
 import type { AssistantCitation } from "@t3tools/contracts";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
 import {
@@ -1692,6 +1693,7 @@ function ThreadDetailBody(
       return;
     }
     insertComposerDraftText(props.composerDraftKey, value, target);
+    if (openCitedQuoteSheet(props.composerDraftKey, target, prefix, value)) return;
     composerEditorRef.current?.focus();
   });
 
