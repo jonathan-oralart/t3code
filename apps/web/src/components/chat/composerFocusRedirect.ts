@@ -10,7 +10,7 @@ export const TYPE_TO_FOCUS_EDITABLE_SELECTOR = [
   '[contenteditable="plaintext-only"]',
   '[role="textbox"]',
 ].join(",");
-export const TYPE_TO_FOCUS_INTERACTIVE_SELECTOR = [
+const TYPE_TO_FOCUS_INTERACTIVE_SELECTOR = [
   "button",
   "a[href]",
   "summary",
@@ -87,7 +87,7 @@ function isSurfaceLauncherKey(event: KeyboardEvent): boolean {
 }
 
 // The selection toolbar takes its letters on document capture, after this window listener.
-export function isSelectionActionKey(event: KeyboardEvent): boolean {
+function isSelectionActionKey(event: KeyboardEvent): boolean {
   if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return false;
   if (eventPathContainsSelector(event, TYPE_TO_FOCUS_EDITABLE_SELECTOR)) return false;
   const ownerDocument = event.target instanceof Node ? event.target.ownerDocument : null;
@@ -99,7 +99,7 @@ export function isSelectionActionKey(event: KeyboardEvent): boolean {
 }
 
 // The read-aloud bar takes its playback letters on document capture while reading is active.
-export function isReadAloudActionKey(event: KeyboardEvent): boolean {
+function isReadAloudActionKey(event: KeyboardEvent): boolean {
   if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return false;
   if (eventPathContainsSelector(event, TYPE_TO_FOCUS_EDITABLE_SELECTOR)) return false;
   const ownerDocument = event.target instanceof Node ? event.target.ownerDocument : null;
@@ -108,6 +108,17 @@ export function isReadAloudActionKey(event: KeyboardEvent): boolean {
     ?.getAttribute(READ_ALOUD_ACTION_KEYS_ATTRIBUTE);
   const key = surfaceShortcutKey(event);
   return key !== null && key.length === 1 && (keys?.includes(key) ?? false);
+}
+
+// Unmodified single-character bindings (e.g. Space) must not steal clicks from focused controls or fire behind open popups.
+export function isBareKeyBlockedByUi(event: KeyboardEvent): boolean {
+  if (event.metaKey || event.ctrlKey || event.altKey || event.key.length !== 1) return false;
+  return (
+    isSelectionActionKey(event) ||
+    isReadAloudActionKey(event) ||
+    eventPathContainsSelector(event, TYPE_TO_FOCUS_INTERACTIVE_SELECTOR) ||
+    eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null
+  );
 }
 
 // Escape stops read aloud on window bubble after higher-priority layers and editable fields.

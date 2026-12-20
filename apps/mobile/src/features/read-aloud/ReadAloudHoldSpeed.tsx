@@ -1,8 +1,8 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import { useGT } from "gt-react-native";
-import { useEffect, useEffectEvent, useState, useSyncExternalStore, type ReactNode } from "react";
-import { View } from "react-native";
+import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
+import { View, type ViewProps } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 
@@ -19,14 +19,18 @@ const HOLD_EDGE_WIDTH = 80;
 const HOLD_DELAY_MS = 300;
 
 /**
- * Wraps the thread feed: while a reply in this thread is read aloud, holding the feed's right edge
+ * The view around the thread feed: while a reply in this thread is read aloud, holding the feed's right edge
  * plays it at 2×, or 3× when it already plays at 2× or faster, until the finger lifts.
  */
-export function ReadAloudHoldSpeed(props: {
+export function ReadAloudHoldSpeedView({
+  environmentId,
+  threadId,
+  labelTop,
+  ...viewProps
+}: ViewProps & {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly labelTop: number;
-  readonly children: ReactNode;
 }) {
   const gt = useGT();
   const { speed } = useReadAloudSettings();
@@ -35,7 +39,7 @@ export function ReadAloudHoldSpeed(props: {
   const readingId = useSyncExternalStore(readAloudController.subscribe, () => {
     const { id, status } = readAloudController.getSnapshot();
     return (status === "playing" || status === "loading") &&
-      id?.startsWith(`${props.environmentId}:${props.threadId}:`)
+      id?.startsWith(`${environmentId}:${threadId}:`)
       ? id
       : null;
   });
@@ -89,12 +93,12 @@ export function ReadAloudHoldSpeed(props: {
   return (
     <GestureDetector gesture={hold}>
       <View collapsable={false} style={{ flex: 1 }}>
-        {props.children}
+        <View {...viewProps} />
         {boostedId === null ? null : (
           <Animated.View
             pointerEvents="none"
             className="absolute inset-x-0 items-center"
-            style={{ top: props.labelTop }}
+            style={{ top: labelTop }}
             entering={FadeIn.duration(120)}
             exiting={FadeOut.duration(120)}
           >

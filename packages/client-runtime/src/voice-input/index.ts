@@ -62,7 +62,6 @@ export {
 export {
   cancelSpeechSynthesisModelDownload,
   downloadSpeechSynthesisModel,
-  dumpSpeechSynthesisDebug,
   getSpeechSynthesisModels,
   getSpeechSynthesisTimings,
   getThreadLatestReply,

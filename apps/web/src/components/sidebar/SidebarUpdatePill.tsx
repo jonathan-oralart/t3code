@@ -5,7 +5,7 @@ import { type DesktopBridge, type DesktopUpdateState } from "@t3tools/contracts"
 import { desktopDownloadPage } from "@t3tools/shared/cliRelease";
 import * as Schema from "effect/Schema";
 import { ArrowUpCircleIcon, TriangleAlertIcon } from "lucide-react";
-import { getMessages, type M, msg, T, useGT, useMessages } from "gt-react";
+import { getMessages, msg, T, useGT, useMessages } from "gt-react";
 import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -25,14 +25,18 @@ import {
   getDesktopUpdateDisabledReason,
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateIdleTooltip,
-  installDesktopUpdate,
+  getDesktopUpdateInstallConfirmationMessage,
   isDesktopUpdateButtonDisabled,
   manualUpdateGuidance,
   resolveDesktopUpdateButtonAction,
   shouldShowArm64IntelBuildWarning,
-  waitForDesktopUpdateDownloaded,
 } from "../desktopUpdate.logic";
 import { showDesktopUpdateDownloadedToast } from "../desktopUpdate.toast";
+import {
+  downloadAndInstallUpdate,
+  installDesktopUpdateWithProgress,
+  ONE_CLICK_UPDATES,
+} from "./oneClickUpdate";
 import { providerUpdateCheckFailedAtom, useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -96,35 +100,30 @@ function resolveSidebarUpdatePresentation({
   showsEverything,
   run,
   isDownloading,
-  isInstalling,
   showCheckIcon,
 }: {
   readonly action: ReturnType<typeof resolveDesktopUpdateButtonAction>;
   readonly showsEverything: boolean;
   readonly run: UpdateEverythingRun | null;
   readonly isDownloading: boolean;
-  readonly isInstalling: boolean;
   readonly showCheckIcon: boolean;
 }) {
-  const showUpdateDetails =
-    action !== "none" || showsEverything || run !== null || isDownloading || isInstalling;
+  const showUpdateDetails = action !== "none" || showsEverything || run !== null || isDownloading;
   const iconStatus: DesktopUpdateStatusIconState = showCheckIcon
     ? "checking"
     : isDownloading
       ? "downloading"
-      : isInstalling
-        ? "installing"
-        : run !== null
-          ? run.localVersion !== null && action === "install"
+      : run !== null
+        ? run.localVersion !== null && action === "install"
+          ? "downloaded"
+          : "everything"
+        : showsEverything
+          ? "everything"
+          : action === "install"
             ? "downloaded"
-            : "everything"
-          : showsEverything
-            ? "everything"
-            : action === "install"
-              ? "downloaded"
-              : action === "download"
-                ? "available"
-                : "idle";
+            : action === "download"
+              ? "available"
+              : "idle";
 
   return {
     iconStatus,
@@ -187,106 +186,53 @@ export async function downloadLocalUpdate(
   }
 }
 
-type UpdateProgressToastId = ReturnType<typeof toastManager.add>;
-
-function formatDownloadingUpdateTitle(m: M, percent: number | null): string {
-  return typeof percent === "number" && Number.isFinite(percent)
-    ? m(msg`Downloading update (${{ percent: Math.floor(percent) }}%)…`)
-    : m(msg("Downloading update…"));
-}
-
-export async function downloadAndInstallLocalUpdate(
-  bridge: DesktopBridge,
-  reportError: ReportLocalUpdateError = toastUpdateError,
-): Promise<boolean> {
-  const m = await getMessages();
-  const toastId = toastManager.add({
-    type: "loading",
-    title: formatDownloadingUpdateTitle(m, null),
-    description: m(msg("T3 Code will restart automatically when ready.")),
-  });
-  let lastPercent: number | null = null;
-  const unsubscribe = bridge.onUpdateState((nextState) => {
-    if (nextState.status !== "downloading") return;
-    const percent =
-      typeof nextState.downloadPercent === "number" && Number.isFinite(nextState.downloadPercent)
-        ? Math.floor(nextState.downloadPercent)
-        : null;
-    if (percent === lastPercent) return;
-    lastPercent = percent;
-    toastManager.update(toastId, {
-      type: "loading",
-      title: formatDownloadingUpdateTitle(m, percent),
-      description: m(msg("T3 Code will restart automatically when ready.")),
-    });
-  });
-
-  try {
-    const result = await bridge.downloadUpdate();
-    unsubscribe();
-    const actionError = getDesktopUpdateActionError(result);
-    if (actionError) {
-      toastManager.close(toastId);
-      reportError(m(msg("Could not download update")), actionError);
-      return false;
-    }
-    if (!result.completed) {
-      toastManager.close(toastId);
-      return false;
-    }
-    const readyState = await waitForDesktopUpdateDownloaded(bridge, result.state);
-    const version = getDesktopUpdateDownloadedVersion(readyState);
-    if (readyState.status !== "downloaded" || version === null) {
-      toastManager.close(toastId);
-      return false;
-    }
-    return await installLocalUpdate(bridge, version, reportError, toastId);
-  } catch (error) {
-    unsubscribe();
-    toastManager.close(toastId);
-    reportError(
-      m(msg("Could not start update download")),
-      thrownErrorMessage(error, m) ?? m(msg("An unexpected error occurred.")),
-    );
-    return false;
-  }
-}
-
 export async function installLocalUpdate(
   bridge: DesktopBridge,
   expectedVersion: string,
   reportError: ReportLocalUpdateError = toastUpdateError,
-  progressToastId?: UpdateProgressToastId,
 ): Promise<boolean> {
-  const m = await getMessages();
-  const installToast = {
-    type: "loading" as const,
-    title: m(msg("Installing update…")),
-    description: m(msg("Restarting T3 Code…")),
-  };
-  const toastId =
-    progressToastId !== undefined
-      ? (toastManager.update(progressToastId, installToast), progressToastId)
-      : toastManager.add(installToast);
   try {
-    const result = await installDesktopUpdate(bridge, expectedVersion);
+    const result = await installDesktopUpdateWithProgress(bridge, expectedVersion);
     if (result.completed && result.accepted) return true;
+    const m = await getMessages();
     const actionError = getDesktopUpdateActionError(result, expectedVersion, m);
     if (actionError) {
-      toastManager.close(toastId);
       reportError(m(msg("Could not install update")), actionError);
       return false;
     }
-    if (!result.accepted) toastManager.close(toastId);
     return result.accepted;
   } catch (error) {
-    toastManager.close(toastId);
+    const m = await getMessages();
     reportError(
       m(msg("Could not install update")),
       thrownErrorMessage(error, m) ?? m(msg("Install failed.")),
     );
     return false;
   }
+}
+
+export async function confirmAndInstallLocalUpdate(
+  bridge: DesktopBridge,
+  state: DesktopUpdateState,
+) {
+  const version = state.downloadedVersion;
+  if (!version) return;
+  if (ONE_CLICK_UPDATES) return void (await installLocalUpdate(bridge, version));
+  const m = await getMessages();
+  try {
+    const confirmed = await ensureLocalApi().dialogs.confirm(
+      getDesktopUpdateInstallConfirmationMessage(state, m),
+      { initialFocus: "confirm" },
+    );
+    if (!confirmed) return;
+  } catch (error) {
+    toastUpdateError(
+      m(msg("Could not confirm update")),
+      thrownErrorMessage(error, m) ?? m(msg("Update confirmation failed.")),
+    );
+    return;
+  }
+  await installLocalUpdate(bridge, version);
 }
 
 function ManualUpdateNotice({
@@ -399,31 +345,32 @@ function SidebarUpdateControl() {
     isChecking: updateStatus === "checking" || isCheckingProviders,
     prefersReducedMotion,
   });
-  const isInstalling =
-    isActionPending && !isDownloading && (action === "download" || action === "install");
   const { iconStatus, showUpdateDetails, showUpdateIconState } = resolveSidebarUpdatePresentation({
     action,
     showsEverything: runsEverything,
     run,
     isDownloading,
-    isInstalling,
     showCheckIcon,
   });
   const idleTooltip =
     !showUpdateDetails && !showCheckIcon
       ? getDesktopUpdateIdleTooltip(state, updatesDenial, messages)
       : null;
-  const tooltip = isInstalling
-    ? gt`Restarting to install update…`
-    : runsEverything
-      ? everything.summary
-      : showUpdateDetails
-        ? state
-          ? getDesktopUpdateButtonTooltip(state, messages)
-          : gt`Update available`
-        : showCheckIcon
-          ? gt`Checking for updates…`
-          : (idleTooltip?.title ?? gt`Check for updates`);
+  const isInstalling =
+    isActionPending &&
+    !isDownloading &&
+    !showCheckIcon &&
+    (action === "download" || action === "install");
+  const installingTooltip = isInstalling ? gt`Restarting to install update…` : null;
+  const tooltip = runsEverything
+    ? everything.summary
+    : showUpdateDetails
+      ? state
+        ? getDesktopUpdateButtonTooltip(state, messages)
+        : gt`Update available`
+      : showCheckIcon
+        ? gt`Checking for updates…`
+        : (idleTooltip?.title ?? gt`Check for updates`);
   const disabled = showCheckIcon
     ? true
     : runsEverything
@@ -468,14 +415,14 @@ function SidebarUpdateControl() {
     setIsActionPending(true);
 
     if (action === "download") {
-      void downloadAndInstallLocalUpdate(bridge).finally(() => setIsActionPending(false));
+      void downloadAndInstallUpdate(bridge, installLocalUpdate).finally(() =>
+        setIsActionPending(false),
+      );
       return;
     }
 
     if (action === "install") {
-      void installLocalUpdate(bridge, state.downloadedVersion!).finally(() =>
-        setIsActionPending(false),
-      );
+      void confirmAndInstallLocalUpdate(bridge, state).finally(() => setIsActionPending(false));
       return;
     }
 
@@ -590,7 +537,7 @@ function SidebarUpdateControl() {
         downloadPercent={state?.downloadPercent ?? null}
         isCheckAnimating={showCheckIcon && !prefersReducedMotion}
         onCheckAnimationIteration={handleCheckAnimationIteration}
-        status={iconStatus}
+        status={isInstalling ? "installing" : iconStatus}
       />
     );
 
@@ -638,7 +585,9 @@ function SidebarUpdateControl() {
         <button
           type="button"
           aria-label={
-            idleTooltip?.detail ? gt`${{ tooltip }}: ${{ detail: idleTooltip.detail }}` : tooltip
+            idleTooltip?.detail
+              ? gt`${{ tooltip }}: ${{ detail: idleTooltip.detail }}`
+              : (installingTooltip ?? tooltip)
           }
           aria-disabled={isInteractionDisabled || undefined}
           className={cn(
@@ -734,7 +683,7 @@ function SidebarUpdateControl() {
                       <div className="text-muted-foreground">{idleTooltip.detail}</div>
                     </div>
                   ) : (
-                    <span className="whitespace-pre-line">{tooltip}</span>
+                    <span className="whitespace-pre-line">{installingTooltip ?? tooltip}</span>
                   )}
                 </TooltipPopup>
               ) : null}

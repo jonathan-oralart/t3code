@@ -2,9 +2,7 @@ import {
   SPEECH_SYNTHESIS_AUDIO_PATH,
   SpeechSynthesisError,
   type ServerSettingsError,
-  type SpeechSynthesisDebugInfo,
   type SpeechSynthesisLevel,
-  type SpeechSynthesisPieceDebug,
   type SpeechSynthesisProvider,
   type SpeechSynthesisRequest,
   type SpeechSynthesisTimings,
@@ -41,9 +39,6 @@ const UNREAD_GRACE: Duration.Input = "30 seconds";
 const RECONNECT_GRACE: Duration.Input = "5 seconds";
 // Finished audio stays for players that re-request it after playing.
 const FINISHED_RETENTION: Duration.Input = "2 minutes";
-// Keep the last couple of finished jobs' debug snapshots longer so dumping a long reply still works.
-const DEBUG_SNAPSHOT_RETENTION: Duration.Input = "15 minutes";
-const MAX_RECENT_DEBUG_SNAPSHOTS = 2;
 // A timings read answers by then even when nothing changed, so a lost client is not held.
 const TIMINGS_WAIT: Duration.Input = "10 seconds";
 
@@ -73,11 +68,6 @@ type Progress = {
 };
 
 type Job = {
-  readonly provider: SpeechSynthesisProvider;
-  readonly request: SpeechSynthesisRequest;
-  readonly leadFrom: number;
-  alignerState: SpeechSynthesisDebugInfo["alignerState"];
-  readonly pieces: SpeechSynthesisPieceDebug[];
   readonly chunks: Uint8Array[];
   /**
    * The same speech as raw mono s16le PCM for players that skip MP3 decoding, laid on the MP3's
@@ -101,15 +91,6 @@ type Job = {
   everRead: boolean;
   idle: number;
 };
-
-export interface SpeechSynthesisDebugSnapshot {
-  readonly request: SpeechSynthesisRequest;
-  readonly debug: SpeechSynthesisDebugInfo;
-  readonly words: ReadonlyArray<SpeechSynthesisWord>;
-  readonly mp3: Uint8Array;
-  readonly pcm: Uint8Array | undefined;
-  readonly pcmRate: number | undefined;
-}
 
 export class SpeechSynthesisStreams extends Context.Service<
   SpeechSynthesisStreams,
@@ -151,12 +132,7 @@ export class SpeechSynthesisStreams extends Context.Service<
       token: string,
       after: number,
       levelsAfter?: number,
-      includeDebug?: boolean,
     ) => Effect.Effect<SpeechSynthesisTimings>;
-    /** Full audio + timing snapshot of an active or recently finished job for debug dumps. */
-    readonly debugSnapshot: (
-      token: string,
-    ) => Effect.Effect<SpeechSynthesisDebugSnapshot | undefined>;
   }
 >()("t3/speech/synthesisStreams/SpeechSynthesisStreams") {}
 
@@ -167,35 +143,6 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const scope = yield* Effect.scope;
   const jobs = new Map<string, Job>();
-  const recentDebugSnapshots = new Map<string, SpeechSynthesisDebugSnapshot>();
-
-  const buildDebugSnapshot = (job: Job): SpeechSynthesisDebugSnapshot => ({
-    request: job.request,
-    debug: buildDebugInfo(job),
-    words: [...job.words],
-    mp3: joined(job.chunks),
-    pcm: job.pcm.length > 0 ? joined(job.pcm) : undefined,
-    pcmRate: job.pcmRate,
-  });
-
-  const retainDebugSnapshot = Effect.fnUntraced(function* (token: string, job: Job) {
-    if (job.chunks.length === 0) return;
-    recentDebugSnapshots.delete(token);
-    recentDebugSnapshots.set(token, buildDebugSnapshot(job));
-    while (recentDebugSnapshots.size > MAX_RECENT_DEBUG_SNAPSHOTS) {
-      const oldest = recentDebugSnapshots.keys().next().value;
-      if (oldest === undefined) break;
-      recentDebugSnapshots.delete(oldest);
-    }
-    yield* Effect.sleep(DEBUG_SNAPSHOT_RETENTION).pipe(
-      Effect.andThen(
-        Effect.sync(() => {
-          recentDebugSnapshots.delete(token);
-        }),
-      ),
-      Effect.forkIn(scope),
-    );
-  });
 
   // A later reader or idle period supersedes this one through `job.idle`.
   const expireWhenIdle = Effect.fnUntraced(function* (token: string, job: Job) {
@@ -203,7 +150,6 @@ const make = Effect.gen(function* () {
     const { done } = yield* SubscriptionRef.get(job.progress);
     yield* Effect.sleep(done ? FINISHED_RETENTION : job.everRead ? RECONNECT_GRACE : UNREAD_GRACE);
     if (job.idle !== generation || job.readers > 0) return;
-    if (done && !job.failed) yield* retainDebugSnapshot(token, job);
     jobs.delete(token);
     if (job.fiber) yield* Fiber.interrupt(job.fiber);
     if (job.alignment) yield* Fiber.interrupt(job.alignment);
@@ -218,14 +164,7 @@ const make = Effect.gen(function* () {
       SpeechSynthesisError | ServerSettingsError
     > = provider === "local" ? local.stream(request) : cloud.stream(provider, request);
     const first = yield* Deferred.make<void, SpeechSynthesisError | ServerSettingsError>();
-    const from =
-      request.from !== undefined && request.from < request.text.length ? request.from : 0;
     const job: Job = {
-      provider,
-      request,
-      leadFrom: from,
-      alignerState: provider === "elevenlabs" ? "provider-native" : "unknown",
-      pieces: [],
       chunks: [],
       pcm: [],
       pcmSamples: 0,
@@ -318,6 +257,8 @@ const make = Effect.gen(function* () {
     // Speech that starts at a word is made from its sentence's start for context. Its audio is
     // held until that word is timed, then released from the frame it starts in, with the
     // earlier words dropped and later ones shifted to the released audio's clock.
+    const from =
+      request.from !== undefined && request.from < request.text.length ? request.from : 0;
     const lead =
       from > 0
         ? {
@@ -411,39 +352,19 @@ const make = Effect.gen(function* () {
             if (part === "flush") {
               if (opened.session && !job.failed) {
                 yield* addWords(yield* opened.session.finish);
-                const latest = opened.session.pieces?.();
-                if (latest) {
-                  job.pieces.length = 0;
-                  job.pieces.push(...latest);
-                }
               }
               return;
             }
             if (!("session" in opened)) {
               opened.session = yield* aligner.session(request.text, request.language);
-              job.alignerState = opened.session ? "installed" : "not-installed";
               // Without a timing model the word is never timed; play from the lead-in instead.
               if (!opened.session) yield* release(true);
             }
-            if (opened.session) {
-              yield* addWords(yield* opened.session.push(part));
-              const latest = opened.session.pieces?.();
-              if (latest) {
-                job.pieces.length = 0;
-                job.pieces.push(...latest);
-              }
-            }
+            if (opened.session) yield* addWords(yield* opened.session.push(part));
           }),
         ),
       );
-      if (opened.session && !job.failed) {
-        yield* addWords(yield* opened.session.finish);
-        const latest = opened.session.pieces?.();
-        if (latest) {
-          job.pieces.length = 0;
-          job.pieces.push(...latest);
-        }
-      }
+      if (opened.session && !job.failed) yield* addWords(yield* opened.session.finish);
       yield* release(true);
     }).pipe(
       Effect.ensuring(
@@ -598,26 +519,10 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const buildDebugInfo = (job: Job): SpeechSynthesisDebugInfo => ({
-    provider: job.provider,
-    model: job.request.model,
-    voice: job.request.voice,
-    language: job.request.language,
-    alignerState: job.alignerState,
-    totalTextLength: job.request.text.length,
-    leadFrom: job.leadFrom,
-    leadCutSeconds: round(job.pcmCut),
-    ...(job.pcmRate === undefined ? {} : { pcmRate: job.pcmRate }),
-    pcmDurationSeconds: job.pcmRate && job.pcmRate > 0 ? round(job.pcmSamples / job.pcmRate) : 0,
-    mp3DurationSeconds: round(job.duration.seconds),
-    pieces: [...job.pieces],
-  });
-
   const timings = Effect.fn("SpeechSynthesisStreams.timings")(function* (
     token: string,
     after: number,
     levelsAfter?: number,
-    includeDebug?: boolean,
   ) {
     const job = jobs.get(token);
     if (!job) return { words: [], done: true };
@@ -637,18 +542,10 @@ const make = Effect.gen(function* () {
       ...(levelsAfter === undefined ? {} : { levels: job.levels.slice(levelsAfter) }),
       done: timed,
       ...(timed && !job.failed ? { durationSeconds: job.duration.seconds } : {}),
-      ...(includeDebug ? { debug: buildDebugInfo(job) } : {}),
     };
   });
 
-  const debugSnapshot = (token: string) =>
-    Effect.sync((): SpeechSynthesisDebugSnapshot | undefined => {
-      const job = jobs.get(token);
-      if (job) return buildDebugSnapshot(job);
-      return recentDebugSnapshots.get(token);
-    });
-
-  return SpeechSynthesisStreams.of({ start, read, readPcm, timings, debugSnapshot });
+  return SpeechSynthesisStreams.of({ start, read, readPcm, timings });
 });
 
 export const layer = Layer.effect(SpeechSynthesisStreams, make);

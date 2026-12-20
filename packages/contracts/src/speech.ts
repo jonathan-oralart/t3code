@@ -427,7 +427,6 @@ export const SpeechStreamCommand = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("start"),
     options: SpeechTranscriptionOptions,
-    encoding: Schema.optionalKey(Schema.Literals(["f32", "i16"])),
     audioEncoding: SpeechAudioEncoding.pipe(
       Schema.withDecodingDefault(Effect.succeed("float32" as const)),
     ),

@@ -1,4 +1,4 @@
-import type { SidebarController } from "../components/ui/sidebar";
+import type { SidebarController } from "./sidebarController";
 
 const fullscreenSidebarRestore = new Map<string, boolean>();
 

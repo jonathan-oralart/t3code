@@ -7,6 +7,7 @@ import { PanelLeftCloseIcon, PanelLeftIcon } from "lucide-react";
 import * as React from "react";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
+import { type SidebarController, SidebarControllerContext } from "~/shortcuts/sidebarController";
 import { Input, type InputProps } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import {
@@ -89,16 +90,9 @@ type SidebarInstanceContextProps = {
 
 type SidebarMobileContextProps = Pick<SidebarContextProps, "isMobile" | "setOpenMobile">;
 
-export interface SidebarController {
-  readonly getOpen: () => boolean;
-  readonly setOpen: (open: boolean) => void;
-  readonly isMobileViewport: () => boolean;
-}
-
 const SidebarContext = React.createContext<SidebarContextProps | null>(null);
 // Unchanged by open and close, so the thread list does not re-render every row on each toggle.
 const SidebarMobileContext = React.createContext<SidebarMobileContextProps | null>(null);
-const SidebarControllerContext = React.createContext<SidebarController | null>(null);
 const SidebarInstanceContext = React.createContext<SidebarInstanceContextProps | null>(null);
 
 function useSidebar() {
@@ -122,11 +116,6 @@ function useSidebarMobile() {
 function useSidebarVisibility() {
   const { isMobile, open, openMobile } = useSidebar();
   return isMobile ? openMobile : open;
-}
-
-/** Non-subscribing sidebar controller for shortcuts; null outside a SidebarProvider. */
-function useOptionalSidebarController(): SidebarController | null {
-  return React.use(SidebarControllerContext);
 }
 
 /** Whether the mobile sidebar sheet covers the page; false outside a SidebarProvider. */
@@ -268,25 +257,23 @@ function SidebarProvider({
   return (
     <SidebarContext value={contextValue}>
       <SidebarMobileContext value={mobileContextValue}>
-        <SidebarControllerContext value={controller}>
-          <div
-            className={cn("group/sidebar-wrapper flex min-h-svh w-full", className)}
-            data-sidebar-state={state}
-            data-slot="sidebar-wrapper"
-            style={
-              {
-                "--sidebar-width": SIDEBAR_WIDTH,
-                "--sidebar-width-icon": SIDEBAR_WIDTH_ICON,
-                "--workspace-titlebar-content-left":
-                  "calc(var(--workspace-controls-left) + var(--workspace-titlebar-control-size) + var(--workspace-titlebar-control-gap))",
-                ...style,
-              } as React.CSSProperties
-            }
-            {...props}
-          >
-            {children}
-          </div>
-        </SidebarControllerContext>
+        <div
+          className={cn("group/sidebar-wrapper flex min-h-svh w-full", className)}
+          data-sidebar-state={state}
+          data-slot="sidebar-wrapper"
+          style={
+            {
+              "--sidebar-width": SIDEBAR_WIDTH,
+              "--sidebar-width-icon": SIDEBAR_WIDTH_ICON,
+              "--workspace-titlebar-content-left":
+                "calc(var(--workspace-controls-left) + var(--workspace-titlebar-control-size) + var(--workspace-titlebar-control-gap))",
+              ...style,
+            } as React.CSSProperties
+          }
+          {...props}
+        >
+          <SidebarControllerContext value={controller}>{children}</SidebarControllerContext>
+        </div>
       </SidebarMobileContext>
     </SidebarContext>
   );
@@ -1056,7 +1043,6 @@ export {
   SidebarRail,
   SidebarTrigger,
   useMobileSidebarSheetMounted,
-  useOptionalSidebarController,
   useSidebar,
   useSidebarMobile,
   useSidebarVisibility,

@@ -143,7 +143,8 @@ import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentSessionStatesAtom } from "~/state/session";
 import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { canUpdateServer } from "../ServerUpdateAction";
-import { downloadAndInstallLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
+import { confirmAndInstallLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
+import { downloadAndInstallUpdate } from "../sidebar/oneClickUpdate";
 import { useUpdateEverythingRun } from "../sidebar/updateEverythingRun";
 import { awaitsTrackSwitch, channelSwitchLabel } from "../sidebar/updateEverything.logic";
 import { isHostedByThisApp } from "../sidebar/useUpdateEverything";
@@ -241,14 +242,16 @@ function AboutVersionSection() {
     if (action === "download") {
       if (isUpdateActionPending) return;
       setIsUpdateActionPending(true);
-      void downloadAndInstallLocalUpdate(bridge).finally(() => setIsUpdateActionPending(false));
+      void downloadAndInstallUpdate(bridge, installLocalUpdate).finally(() =>
+        setIsUpdateActionPending(false),
+      );
       return;
     }
 
     if (action === "install" && updateState) {
       if (isUpdateActionPending) return;
       setIsUpdateActionPending(true);
-      void installLocalUpdate(bridge, updateState.downloadedVersion!).finally(() =>
+      void confirmAndInstallLocalUpdate(bridge, updateState).finally(() =>
         setIsUpdateActionPending(false),
       );
       return;

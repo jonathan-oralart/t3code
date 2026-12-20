@@ -38,7 +38,7 @@ import { readThreadPreviewState, setActivePreviewTab } from "../../previewStateS
 import { isBrowserSettingsReadError } from "../../browser/openFileInPreview";
 import { addBrowserSurface } from "../preview/addBrowserSurface";
 import { focusActivePanelTerminal, focusTerminal } from "../../lib/terminalFocus";
-import { useOptionalSidebarController } from "../ui/sidebar";
+import { useOptionalSidebarController } from "../../shortcuts/sidebarController";
 import {
   clearRightPanelFullscreenSession,
   toggleRightPanelFullscreenState,

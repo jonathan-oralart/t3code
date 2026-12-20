@@ -24,14 +24,11 @@ import { setThreadFindSelection } from "./threadFindStore";
 import { isInsideComposerFloatingLayer } from "./composerEventScope";
 import {
   canStopReadAloudOnEscape,
-  eventPathContainsSelector,
-  isReadAloudActionKey,
-  isSelectionActionKey,
   ESCAPE_LAYER_SELECTOR,
+  isBareKeyBlockedByUi,
   shouldTypeToFocusComposer,
   threadFindTakesEscape,
   TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
-  TYPE_TO_FOCUS_INTERACTIVE_SELECTOR,
 } from "./composerFocusRedirect";
 import { COMPOSER_SHORTCUT_COMMANDS, composerShortcutCommands } from "./composerShortcuts";
 
@@ -85,18 +82,6 @@ function trackPopupOwner(target: EventTarget | null) {
 }
 
 const onPopupOwnerEvent = (event: Event) => trackPopupOwner(event.target);
-
-// Unmodified single-character bindings (e.g. Space) must not steal clicks from focused controls or fire behind open popups.
-function isBareKeyBlockedByUi(event: KeyboardEvent): boolean {
-  if (event.metaKey || event.ctrlKey || event.altKey || event.key.length !== 1) return false;
-  const ownerDocument = eventDocument(event);
-  return (
-    isSelectionActionKey(event) ||
-    isReadAloudActionKey(event) ||
-    eventPathContainsSelector(event, TYPE_TO_FOCUS_INTERACTIVE_SELECTOR) ||
-    ownerDocument.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null
-  );
-}
 
 /** Whether a key event belongs to a side chat: pressed in its pane or in a popup it opened. */
 export function isSideChatShortcutTarget(target: EventTarget | null): boolean {
@@ -253,38 +238,48 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       return cachedShortcutContext;
     };
 
-    const command = isBareKeyBlockedByUi(event)
-      ? null
-      : resolveChatShortcutCommand(event, keybindings, input.scriptKeybindings, {
-          matchCommand: (candidate) =>
-            inSideChatPane
-              ? SIDE_CHAT_PANE_COMMANDS.has(candidate)
-              : input.commands[candidate] !== undefined ||
-                COMPOSER_SHORTCUT_COMMANDS.has(candidate) ||
-                input.fallback(candidate) !== undefined,
-          readContext: getShortcutContext,
-        });
-    if (!command) {
-      if (!inSideChatPane && shouldTypeToFocusComposer(event)) {
-        const shortcutContext = getShortcutContext();
-        const claimsCiteSelection =
-          doc.querySelector('[data-assistant-cite-action="enabled"]') !== null &&
-          resolveShortcutCommand(event, keybindings, { context: shortcutContext }) ===
-            "chat.citeSelection";
-        if (
-          !claimsCiteSelection &&
-          !shortcutContext.terminalFocus &&
-          !shortcutContext.previewFocus &&
-          !shortcutContext.modelPickerOpen &&
-          input.composerRef.current?.insertTextAtEnd(event.key) === true
-        ) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
+    // A bare key bound to a command runs it instead of typing into the composer.
+    const runsBareKeyCommand = () =>
+      !isBareKeyBlockedByUi(event) &&
+      resolveChatShortcutCommand(event, keybindings, input.scriptKeybindings, {
+        matchCommand: (candidate) =>
+          input.commands[candidate] !== undefined ||
+          COMPOSER_SHORTCUT_COMMANDS.has(candidate) ||
+          input.fallback(candidate) !== undefined,
+        readContext: getShortcutContext,
+      }) !== null;
+    if (!inSideChatPane && shouldTypeToFocusComposer(event) && !runsBareKeyCommand()) {
+      const shortcutContext = getShortcutContext();
+      const claimsCiteSelection =
+        (event.view?.document ?? document).querySelector(
+          '[data-assistant-cite-action="enabled"]',
+        ) !== null &&
+        resolveShortcutCommand(event, keybindings, { context: shortcutContext }) ===
+          "chat.citeSelection";
+      if (
+        !claimsCiteSelection &&
+        !shortcutContext.terminalFocus &&
+        !shortcutContext.previewFocus &&
+        !shortcutContext.modelPickerOpen &&
+        input.composerRef.current?.insertTextAtEnd(event.key) === true
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
       }
-      return;
     }
-    if (inSideChatPane && !SIDE_CHAT_PANE_COMMANDS.has(command)) return;
+
+    if (isBareKeyBlockedByUi(event)) return;
+    const command = resolveChatShortcutCommand(event, keybindings, input.scriptKeybindings, {
+      matchCommand: (candidate) =>
+        inSideChatPane
+          ? SIDE_CHAT_PANE_COMMANDS.has(candidate)
+          : input.commands[candidate] !== undefined ||
+            COMPOSER_SHORTCUT_COMMANDS.has(candidate) ||
+            input.fallback(candidate) !== undefined,
+      readContext: getShortcutContext,
+    });
+    if (!command || (inSideChatPane && !SIDE_CHAT_PANE_COMMANDS.has(command))) return;
     if (isRightPanelShortcutBlockedByContextMenu(command)) return;
     const isBlockedByOpenLayer =
       command === "rightPanel.close" ||

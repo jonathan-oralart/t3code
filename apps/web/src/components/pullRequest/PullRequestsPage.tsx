@@ -113,15 +113,12 @@ import {
   clearRightPanelFullscreenSession,
   toggleRightPanelFullscreenState,
 } from "~/shortcuts/rightPanelFullscreen";
+import { useOptionalSidebarController } from "~/shortcuts/sidebarController";
 import { isRightPanelShortcutBlockedByContextMenu } from "~/shortcuts/rightPanelShortcuts";
 import { isTerminalFocused } from "~/lib/terminalFocus";
 import { PanelLayoutControls, RightPanelMaximizeControl } from "../chat/PanelLayoutControls";
 import { Button } from "../ui/button";
-import {
-  SidebarInset,
-  useMobileSidebarSheetMounted,
-  useOptionalSidebarController,
-} from "../ui/sidebar";
+import { SidebarInset, useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useActiveCopyReferenceReader } from "~/hooks/useActiveCopyReferenceTarget";

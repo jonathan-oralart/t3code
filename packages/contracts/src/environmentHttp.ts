@@ -2,8 +2,6 @@ import {
   SpeechSynthesisProvider,
   SpeechSynthesisRequest,
   SpeechSynthesisCatalog,
-  SpeechSynthesisDebugDumpRequest,
-  SpeechSynthesisDebugDumpResult,
   SpeechSynthesisError,
   SpeechSynthesisModelRequest,
   SpeechSynthesisPrepareRequest,
@@ -994,15 +992,6 @@ export class EnvironmentVoiceHttpApi extends HttpApiGroup.make("voice")
       payload: SpeechSynthesisTimingsRequest,
       success: SpeechSynthesisTimings,
       error: EnvironmentScopedOperationErrors,
-    }).middleware(EnvironmentAuthenticatedAuth),
-  )
-  .add(
-    // Writes the synthesis's audio, timings, and client state to disk for sync debugging.
-    HttpApiEndpoint.post("dumpSynthesisDebug", "/api/voice/synthesis/debug-dump", {
-      headers: OptionalBearerHeaders,
-      payload: SpeechSynthesisDebugDumpRequest,
-      success: SpeechSynthesisDebugDumpResult,
-      error: [...EnvironmentScopedOperationErrors, EnvironmentRequestInvalidError],
     }).middleware(EnvironmentAuthenticatedAuth),
   )
   .add(

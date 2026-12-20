@@ -1,5 +1,4 @@
-import type { SpeechSynthesisPieceDebug, SpeechSynthesisWord } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
+import type { SpeechSynthesisWord } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -41,8 +40,6 @@ export type AlignmentSession = {
   readonly push: (audio: AlignmentAudio) => Effect.Effect<ReadonlyArray<SpeechSynthesisWord>>;
   /** Times the words of the last stretch. */
   readonly finish: Effect.Effect<ReadonlyArray<SpeechSynthesisWord>>;
-  /** Diagnostic summary of every aligned piece so far. */
-  readonly pieces?: () => ReadonlyArray<SpeechSynthesisPieceDebug>;
 };
 
 export class SpeechAligner extends Context.Service<
@@ -285,24 +282,20 @@ const make = Effect.gen(function* () {
     const alignmentLanguage = code === "auto" ? "und" : code;
     const allWords = textWords(text);
     let pending: AlignmentAudio[] = [];
-    let pieceIndex = 0;
-    const pieceSummaries: SpeechSynthesisPieceDebug[] = [];
 
     const alignSpan = Effect.fnUntraced(function* (parts: ReadonlyArray<AlignmentAudio>) {
       const [first] = parts;
       if (!first) return [];
-      const index = pieceIndex++;
       const span = first.span;
       const rate = first.rate;
       const length = parts.reduce((total, part) => total + part.pcm.length, 0);
       const samples = new Float32Array(length);
       let offset = 0;
       for (const part of parts) {
-        for (let sampleIndex = 0; sampleIndex < part.pcm.length; sampleIndex++)
-          samples[offset + sampleIndex] = part.pcm[sampleIndex]! / 0x8000;
+        for (let index = 0; index < part.pcm.length; index++)
+          samples[offset + index] = part.pcm[index]! / 0x8000;
         offset += part.pcm.length;
       }
-      const pcmDurationSeconds = Math.round((length / rate) * 1000) / 1000;
       const startSeconds = first.startSeconds + MP3_ENCODER_DELAY_SAMPLES / rate;
       const bounds = { startSeconds, endSeconds: startSeconds + length / rate };
       // Words are sorted and disjoint: the stretch's words are the run from its first word.
@@ -331,10 +324,7 @@ const make = Effect.gen(function* () {
         return spelled ? [spelled] : [];
       });
       const counts = tokenSpellings.map((entry) => entry.length);
-      const expectedWords = counts.reduce((sum, count) => sum + count, 0);
       const transcript = tokenSpellings.flat().join(" ");
-      let alignFailed = false;
-      const startedAt = yield* Clock.currentTimeMillis;
       const aligned = transcript
         ? yield* local
             .align({
@@ -344,49 +334,13 @@ const make = Effect.gen(function* () {
               options: ALIGNMENT_OPTIONS,
             })
             .pipe(
-              Effect.catchCause((cause) => {
-                alignFailed = true;
-                return Effect.logWarning("Word timing failed.", cause).pipe(Effect.as([]));
-              }),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Word timing failed.", cause).pipe(Effect.as([])),
+              ),
             )
         : [];
-      const alignMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAt);
       // Without a time for every word it spelled, the words are spread over the audio instead.
-      const complete = !alignFailed && Boolean(transcript) && aligned.length === expectedWords;
-      const mode: SpeechSynthesisPieceDebug["mode"] = alignFailed
-        ? "fallback-error"
-        : !transcript
-          ? "fallback-unspelled"
-          : complete
-            ? "aligned"
-            : "fallback-incomplete";
-      if (mode === "fallback-incomplete") {
-        yield* Effect.logWarning(
-          "Word timing fell back to linear estimate (word count mismatch).",
-          {
-            pieceIndex: index,
-            expectedWords,
-            alignedWords: aligned.length,
-            totalWords: words.length,
-            pcmDurationSeconds,
-          },
-        );
-      }
-      const rawPreview = text.slice(span.start, span.end).replace(/\s+/g, " ").trim();
-      const textPreview = rawPreview.length > 80 ? `${rawPreview.slice(0, 77)}...` : rawPreview;
-      pieceSummaries.push({
-        index,
-        spanStart: span.start,
-        spanEnd: span.end,
-        textPreview,
-        startSeconds: Math.round(startSeconds * 1000) / 1000,
-        pcmDurationSeconds,
-        expectedWords,
-        alignedWords: aligned.length,
-        totalWords: words.length,
-        mode,
-        alignMs,
-      });
+      const complete = aligned.length === tokenSpellings.flat().length;
       return timeSpanWords(
         text,
         words,
@@ -413,7 +367,7 @@ const make = Effect.gen(function* () {
       return alignSpan(done);
     });
 
-    return { push, finish, pieces: () => [...pieceSummaries] } satisfies AlignmentSession;
+    return { push, finish } satisfies AlignmentSession;
   });
 
   return SpeechAligner.of({ session });
