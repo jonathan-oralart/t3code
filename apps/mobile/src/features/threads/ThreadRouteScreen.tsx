@@ -139,6 +139,7 @@ import {
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
 import { ThreadFileNavigatorPane } from "../files/thread-file-navigator-pane";
+import { useOpenFilesAsStackScreen } from "../files/openFilesAsStackScreen";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import type { InspectorContent } from "../layout/inspector-panes";
 import {
@@ -726,6 +727,7 @@ function ThreadRouteContent(
   const gt = useGT();
   const m = useMessages();
   const { layout, showInspector, toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
+  const openFilesAsStackScreen = useOpenFilesAsStackScreen();
   const onReconnectEnvironment = useRetryEnvironment();
   const {
     selectedThread,
@@ -982,6 +984,7 @@ function ThreadRouteContent(
     if (selectedThread === null || selectedThreadCwd === null) {
       return;
     }
+    if (openFilesAsStackScreen(selectedThread)) return;
     navigation.setParams({ inspector: undefined });
     setChosenInspectorMode(props.renderInspector === undefined ? "files" : "route");
     showInspector();
