@@ -806,7 +806,15 @@ const ConversationTimeline = memo(function ConversationTimeline({
           streaming: Boolean(row.message.streaming) || row.assistantCopyStreaming,
           isTerminal: row.showAssistantMeta || row.assistantMetaBelow === true,
         }
-      : null,
+      : row.kind === "sent-message"
+        ? {
+            messageId: row.id,
+            text: row.text,
+            runId: row.runId,
+            streaming: false,
+            isTerminal: false,
+          }
+        : null,
   );
   // A long turn can page its user message out; that thread opens at the end like any other.
   const anchorLastUserMessage =
@@ -859,8 +867,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
         let index = -1;
         if (wordStart !== null) {
           index = rows.findIndex((row) => {
-            if (row.kind !== "message") return false;
-            const group = readAloudGroups.get(row.message.id);
+            if (row.kind !== "message" && row.kind !== "sent-message") return false;
+            const group = readAloudGroups.get(row.kind === "message" ? row.message.id : row.id);
             return (
               group !== undefined &&
               `${routeThreadKey}:${group.groupMessageId}` === id &&
@@ -871,7 +879,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
         }
         if (index === -1) {
           index = rows.findIndex(
-            (row) => row.kind === "message" && `${routeThreadKey}:${row.message.id}` === id,
+            (row) =>
+              (row.kind === "message" && `${routeThreadKey}:${row.message.id}` === id) ||
+              (row.kind === "sent-message" && `${routeThreadKey}:${row.id}` === id),
           );
         }
         if (index === -1) return false;
@@ -886,8 +896,18 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const readableTarget = (messageId: string) => {
     const row = rows.find(
-      (candidate) => candidate.kind === "message" && candidate.message.id === messageId,
+      (candidate) =>
+        (candidate.kind === "message" && candidate.message.id === messageId) ||
+        (candidate.kind === "sent-message" && candidate.id === messageId),
     );
+    if (row?.kind === "sent-message") {
+      const group = readAloudGroups.get(messageId);
+      return {
+        id: `${routeThreadKey}:${group?.groupMessageId ?? messageId}`,
+        localMarkdown: row.text,
+        markdown: group?.text ?? row.text,
+      };
+    }
     if (row?.kind !== "message" || row.message.role !== "assistant") {
       return null;
     }
@@ -2257,6 +2277,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                 ? "pb-2"
                 : "pb-4",
         (row.kind === "message" && row.message.role === "assistant") ||
+          row.kind === "sent-message" ||
           row.kind === "assistant-meta"
           ? "group/assistant"
           : null,

@@ -751,6 +751,7 @@ type MessagesTimelineRowContent =
       kind: "sent-message";
       id: string;
       createdAt: string;
+      runId: RunId | null;
       text: string;
     }
   | {
@@ -2736,6 +2737,7 @@ export function deriveMessagesTimelineRows(
         id: timelineEntry.id,
         historyEndOrdinal: timelineEntry.historyOrdinal,
         createdAt: timelineEntry.createdAt,
+        runId: timelineEntry.runId,
         text: timelineEntry.text,
       });
       continue;
@@ -3400,7 +3402,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "sent-message": {
       const bs = b as typeof a;
-      return a.createdAt === bs.createdAt && a.text === bs.text;
+      return a.createdAt === bs.createdAt && a.runId === bs.runId && a.text === bs.text;
     }
 
     case "home-widget": {

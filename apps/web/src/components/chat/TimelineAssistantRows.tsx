@@ -13,7 +13,7 @@ import {
   agentWorkingDirectories,
 } from "@t3tools/client-runtime/workspace-basename-lookup";
 import { T, useGT, useMessages } from "gt-react";
-import { use, useState } from "react";
+import { use, useState, type ReactNode } from "react";
 import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import { GitForkIcon, LayoutGridIcon, ReplyIcon } from "lucide-react";
@@ -34,6 +34,38 @@ import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+
+/** Rendered reply text that read aloud highlights, and reads from the word an Alt-click picks. */
+function ReadAloudSource({
+  id,
+  text,
+  segment,
+  findable = false,
+  children,
+}: {
+  id: string;
+  text: string;
+  /** Thread find counts this text, so its matches are painted. */
+  findable?: boolean;
+  segment: { start: number; end: number; markdown: string } | undefined;
+  children: ReactNode;
+}) {
+  const gt = useGT();
+  return (
+    <div
+      data-thread-find-text={findable ? "true" : undefined}
+      ref={readAloudHighlightRoot(id, segment)}
+      onMouseMove={(event) => hoverReadAloudWord(id, event.nativeEvent)}
+      onMouseLeave={() => clearReadAloudHover(id)}
+      onClick={(event) => {
+        const reading = jumpReadAloudOnClick(id, text, event.nativeEvent);
+        if (reading) void reading.then(() => toastReadAloudError(id, gt`Could not read aloud`));
+      }}
+    >
+      {children}
+    </div>
+  );
+}
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
@@ -63,17 +95,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     <>
       <div className="relative min-w-0 px-1 py-0.5">
         <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
-        <div
-          data-thread-find-text="true"
-          ref={readAloudHighlightRoot(readAloudId, readAloudSegment)}
-          onMouseMove={(event) => hoverReadAloudWord(readAloudId, event.nativeEvent)}
-          onMouseLeave={() => clearReadAloudHover(readAloudId)}
-          onClick={(event) => {
-            const reading = jumpReadAloudOnClick(readAloudId, text, event.nativeEvent);
-            if (reading)
-              void reading.then(() => toastReadAloudError(readAloudId, gt`Could not read aloud`));
-          }}
-        >
+        <ReadAloudSource id={readAloudId} text={text} segment={readAloudSegment} findable>
           <AssistantCitationSource
             messageId={row.message.id}
             {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
@@ -120,7 +142,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               mediaSizes={row.message.mediaSizes}
             />
           </AssistantCitationSource>
-        </div>
+        </ReadAloudSource>
         {!row.showAssistantMeta && !row.assistantMetaBelow ? (
           row.projectedItem?.item.status === "interrupted" ? (
             <div className="mt-1.5 flex items-center gap-2">
@@ -174,31 +196,42 @@ export function SentMessageTimelineRow({
   row: Extract<TimelineRow, { kind: "sent-message" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const group = ctx.readAloudGroups.get(row.id);
+  const readAloudId = `${ctx.routeThreadKey}:${group?.groupMessageId ?? row.id}`;
 
   return (
     <div className="min-w-0 px-1 py-0.5">
       <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
       {/* Sent messages have no message id; citations name their turn item instead. */}
-      <AssistantCitationSource
-        messageId={MessageId.make(row.id)}
-        {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
-        itemKey={row.id}
-        request={ctx.citationRequest}
-        listRef={ctx.listRef}
+      <ReadAloudSource
+        id={readAloudId}
+        text={row.text}
+        segment={group && { start: group.segmentStart, end: group.segmentEnd, markdown: row.text }}
       >
-        <ChatMarkdown
-          text={row.text}
-          previewMarkdownFences
-          cwd={ctx.markdownCwd}
-          threadRef={ctx.threadRef ?? undefined}
-          lineBreaks={shouldPreserveAssistantLineBreaks(row.text)}
-          skills={ctx.skills}
-          headingLevelOffset={MESSAGE_HEADING_LEVEL}
-          onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-          onRunShellCommand={ctx.onRunShellCommand}
-          onImageExpand={ctx.onImageExpand}
-        />
-      </AssistantCitationSource>
+        <AssistantCitationSource
+          messageId={MessageId.make(row.id)}
+          {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
+          itemKey={row.id}
+          request={ctx.citationRequest}
+          listRef={ctx.listRef}
+        >
+          <ChatMarkdown
+            text={row.text}
+            speechOffsets={ctx.readAloudEnabled}
+            previewMarkdownFences
+            cwd={ctx.markdownCwd}
+            threadRef={ctx.threadRef ?? undefined}
+            lineBreaks={shouldPreserveAssistantLineBreaks(row.text)}
+            skills={ctx.skills}
+            headingLevelOffset={MESSAGE_HEADING_LEVEL}
+            onUseArtifactTemplate={ctx.onUseArtifactTemplate}
+            onRunShellCommand={ctx.onRunShellCommand}
+            onImageExpand={ctx.onImageExpand}
+          />
+        </AssistantCitationSource>
+      </ReadAloudSource>
+      {/* Grouped with a final reply, that reply's button reads this text too. */}
+      {group?.groupMessageId === row.id ? <ReadAloudRow id={readAloudId} text={row.text} /> : null}
     </div>
   );
 }

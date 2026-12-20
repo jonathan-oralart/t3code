@@ -2492,6 +2492,9 @@ function renderFeedEntry(
   if (entry.type === "home-widget") return <ThreadHomeWidgetUnsupported />;
 
   if (entry.type === "sent-message") {
+    const readAloudGroup = props.readAloudGroups.get(entry.itemId);
+    const readAloudId = `${props.environmentId}:${props.threadId}:${readAloudGroup?.groupMessageId ?? entry.itemId}`;
+    const readAloudText = readAloudGroup?.text ?? entry.text;
     return (
       <View className="mb-1 px-1">
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
@@ -2505,6 +2508,11 @@ function renderFeedEntry(
             onUseArtifactTemplate={props.onUseArtifactTemplate}
             renderImage={props.renderMarkdownImage}
             skills={props.skills}
+            readAloudId={readAloudId}
+            readAloudText={readAloudText}
+            readAloudSegmentStart={readAloudGroup?.segmentStart}
+            readAloudSegmentEnd={readAloudGroup?.segmentEnd}
+            readAloudReadable
           />
         </MarkdownImageAvailableWidthContext>
         {entry.text.trim().length > 0 ? (
@@ -2517,6 +2525,15 @@ function renderFeedEntry(
               buttonSize={props.replyActionSize.button}
               iconSize={props.replyActionSize.icon}
             />
+            {/* Grouped with a final reply, that reply's button reads this text too. */}
+            {readAloudGroup?.groupMessageId === entry.itemId ? (
+              <ReadAloudButton
+                id={readAloudId}
+                text={readAloudText}
+                buttonSize={props.replyActionSize.button}
+                iconSize={props.replyActionSize.icon}
+              />
+            ) : null}
           </View>
         ) : null}
       </View>
@@ -4920,6 +4937,15 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     return null;
   })();
   const readAloudGroups = collectContiguousReadAloudGroups(groupedFeed, (entry) => {
+    if (entry.type === "sent-message") {
+      return {
+        messageId: entry.itemId,
+        text: entry.text,
+        runId: entry.runId,
+        streaming: false,
+        isTerminal: false,
+      };
+    }
     if (entry.type !== "message" || entry.message.role !== "assistant") return null;
     const { message } = entry;
     const assistantTurnStillInProgress =

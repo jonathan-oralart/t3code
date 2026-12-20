@@ -14,6 +14,7 @@ import {
 } from "./markdownLinks.ts";
 import { remarkEndAutolinksAtScriptPunctuation } from "./markdownScriptPunctuationAutolinks.ts";
 import { fileBasename } from "./path.ts";
+import { sentMessageFromToolItem } from "./toolOutput.ts";
 import {
   selectRetainedTurnFoldAssistantIds,
   turnItemFoldReplyEntry,
@@ -1127,8 +1128,8 @@ export interface ReadAloudReplyGroupEntry {
 }
 
 /**
- * Groups contiguous finished assistant rows in the same run that share one terminal footer
- * into a single read-aloud utterance so clicking Play or jumping reads the whole visible reply.
+ * Groups contiguous finished assistant rows in the same run that share one terminal footer,
+ * including text sent with `send_to_user`, into a single read-aloud utterance so clicking Play or jumping reads the whole visible reply.
  */
 export function collectContiguousReadAloudGroups<Row>(
   rows: ReadonlyArray<Row>,
@@ -1230,7 +1231,7 @@ function itemToTurnFoldReplyEntry(item: OrchestrationV2TurnItem): TurnFoldReplyE
 
 /**
  * Finds the latest finished assistant reply in a thread's turn items, including any immediately
- * preceding visible retained assistant messages from the same run so shortcuts and prewarming
+ * preceding visible retained assistant messages and `send_to_user` text from the same run so shortcuts and prewarming
  * read the exact same text as the timeline's Read Aloud button.
  */
 export function latestReadableAssistantReplyFromItems(
@@ -1312,6 +1313,11 @@ export function latestReadableAssistantReplyFromItems(
       continue;
     }
     if (isVisibleReplyDivider(item)) break;
+    const sentMessage =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? sentMessageFromToolItem(item)
+        : undefined;
+    if (sentMessage !== undefined) segments.unshift({ id: item.id, text: sentMessage });
   }
 
   return {

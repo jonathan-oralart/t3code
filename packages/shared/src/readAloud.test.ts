@@ -722,6 +722,22 @@ it("includes preceding retained same-run assistant replies in latestReadableAssi
     text: `${substantive}\n\nWatching the PR now.`,
   });
 
+  // Text sent with send_to_user is part of the visible reply.
+  expect(
+    latestReadableAssistantReplyFromItems([
+      assistant(1, "Checking the sessions."),
+      {
+        ...tool(2, "mcp__t3-code__send_to_user"),
+        output: { sentMessage: "## Session retro" },
+      } as ReturnType<typeof tool>,
+      tool(3, "PowerShell"),
+      assistant(4, "The retro is marked as done."),
+    ]),
+  ).toEqual({
+    messageId: "msg-4",
+    text: "## Session retro\n\nThe retro is marked as done.",
+  });
+
   // Never crosses a mid-run user steer.
   expect(
     latestReadableAssistantReplyFromItems([
