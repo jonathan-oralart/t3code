@@ -218,7 +218,9 @@ const make = Effect.gen(function* () {
             count: job.chunks.length,
           })),
         ),
-        Effect.andThen(Deferred.succeed(first, undefined)),
+        Effect.andThen(
+          Effect.suspend(() => (job.failed ? Effect.void : Deferred.succeed(first, undefined))),
+        ),
       );
     // Each part goes where its MP3 plays it: after the encoder delay, past any earlier padding.
     const placePcm = (part: SpeechAligner.AlignmentAudio) => {
@@ -286,7 +288,7 @@ const make = Effect.gen(function* () {
     // `force` releases what is held once no more timings can come, from the start if need be.
     const release = (force: boolean) =>
       Effect.suspend(() => {
-        if (!lead || lead.cut >= 0) return Effect.void;
+        if (!lead || lead.cut >= 0 || job.failed) return Effect.void;
         const target = lead.words.find((word) => word.end > from)?.startSeconds;
         if (target === undefined && !force) return Effect.void;
         const bytes = joined(lead.held);
@@ -387,8 +389,12 @@ const make = Effect.gen(function* () {
         job.failed = Exit.isFailure(exit);
         Queue.endUnsafe(pcm);
         const alignment = job.alignment;
+        const failFirst = Exit.isFailure(exit)
+          ? Deferred.failCause(first, exit.cause)
+          : Effect.void;
         // Held audio is released by the alignment once it has timed the last of it.
-        return (lead && alignment ? Fiber.await(alignment) : Effect.void).pipe(
+        return failFirst.pipe(
+          Effect.andThen(lead && alignment ? Fiber.await(alignment) : Effect.void),
           Effect.andThen(release(true)),
           Effect.andThen(
             SubscriptionRef.update(job.progress, (progress) => ({
@@ -398,7 +404,7 @@ const make = Effect.gen(function* () {
             })).pipe(
               Effect.andThen(
                 Exit.isFailure(exit)
-                  ? Deferred.failCause(first, exit.cause)
+                  ? Effect.void
                   : job.chunks.length
                     ? Effect.void
                     : Effect.sync(() => {

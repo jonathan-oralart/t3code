@@ -125,6 +125,18 @@ export function collectContiguousReadAloudGroups<Row>(
   return groups;
 }
 
+/** Changes only when a row joins, leaves or moves within a multi-message group, so cached rows can refresh on it. */
+export function readAloudGroupRowsKey(
+  groups: ReadonlyMap<string, ReadAloudReplyGroupEntry>,
+): string {
+  let key = "";
+  for (const [id, group] of groups) {
+    if (group.segmentEnd - group.segmentStart === group.text.length) continue;
+    key += `${id}:${group.groupMessageId}:${group.segmentStart}:${group.text.length};`;
+  }
+  return key;
+}
+
 export interface LatestReadableAssistantReply {
   readonly messageId: string;
   readonly text: string;
