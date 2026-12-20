@@ -27,9 +27,11 @@ import { createPcmStreamPlayer, type ReadAloudPlayer } from "./pcmStreamPlayer";
 const LOCK_SCREEN = { title: "T3 Code", artist: "Read aloud" };
 // Whether the reading is on the lock screen through `pcmAudioPlayer` rather than expo-audio.
 let onLockScreen = false;
+// iOS paused the reading for a notification Siri reads out, a call, or a navigation prompt.
+let interrupted = false;
 
 function showOnLockScreen(active: boolean) {
-  if (active === onLockScreen) return;
+  if (!pcmAudioPlayer || active === onLockScreen) return;
   onLockScreen = active;
   updateLockScreen();
 }
@@ -42,10 +44,11 @@ function updateLockScreen() {
   else pcmAudioPlayer?.setNowPlaying({ ...LOCK_SCREEN, playing: status !== "paused" });
 }
 
-function pauseInBackground(settings: ReadAloudSettings) {
+function heldBack(settings: ReadAloudSettings) {
   const shouldPause = !settings.backgroundPlayback && AppState.currentState !== "active";
   if (shouldPause) readAloudController.pause();
-  return shouldPause;
+  // Also paused while the audio session was activating, such as by a second interruption.
+  return shouldPause || readAloudController.getSnapshot().status === "paused";
 }
 
 function watchForeground(settings: ReadAloudSettings) {
@@ -68,7 +71,7 @@ function systemPlayback(text: string, settings: ReadAloudSettings): SpeechPlayba
   const listeners = new Set<(word: SpokenWord | null) => void>();
   const player = {
     play() {
-      if (pauseInBackground(settings)) return;
+      if (heldBack(settings)) return;
       if (started && Platform.OS === "ios") {
         void Speech.resume().catch(fail);
         return;
@@ -90,6 +93,10 @@ function systemPlayback(text: string, settings: ReadAloudSettings): SpeechPlayba
         onDone: () => {
           if (current === generation) done();
         },
+        // iOS can cancel speech it interrupts; the next play then speaks from the last word.
+        onStopped: () => {
+          if (current === generation) started = false;
+        },
         onError: (error) => {
           if (current === generation) fail(error);
         },
@@ -109,7 +116,10 @@ function systemPlayback(text: string, settings: ReadAloudSettings): SpeechPlayba
     false,
     (requested, reason) => {
       if (requested) return;
-      if (reason === "focus-loss") showOnLockScreen(false);
+      if (reason === "focus-loss") {
+        interrupted = false;
+        showOnLockScreen(false);
+      }
       readAloudController.pause();
     },
     settings.backgroundPlayback,
@@ -119,7 +129,7 @@ function systemPlayback(text: string, settings: ReadAloudSettings): SpeechPlayba
   );
   return {
     play: async () => {
-      if (pauseInBackground(settings)) return;
+      if (heldBack(settings)) return;
       if (settings.backgroundPlayback) showOnLockScreen(true);
       if (!(await session.play())) throw new Error("Finish recording before reading aloud.");
     },
@@ -227,13 +237,14 @@ export const readAloudController = createReadAloudController(
     const session = createAudioPlaybackSession(
       {
         play() {
-          if (!pauseInBackground(settings)) player.play();
+          if (!heldBack(settings)) player.play();
         },
         pause: (deactivateSession) => player.pause(deactivateSession),
       },
       false,
       (requested, reason) => {
         if (!requested) {
+          if (reason === "focus-loss") interrupted = false;
           // A stream's controls outlast it, until `updateLockScreen` sees the reading end.
           if (reason === "focus-loss" || (reason === "stop" && !onLockScreen))
             player.setActiveForLockScreen(false);
@@ -290,7 +301,7 @@ export const readAloudController = createReadAloudController(
     return {
       cached: speech.cached,
       play: async () => {
-        if (pauseInBackground(settings)) return;
+        if (heldBack(settings)) return;
         if (settings.backgroundPlayback) player.setActiveForLockScreen(true, LOCK_SCREEN);
         if (!(await session.play())) throw new Error("Finish recording before reading aloud.");
       },
@@ -337,9 +348,7 @@ export const readAloudController = createReadAloudController(
   environmentReadAloud.prewarm,
 );
 
-// Siri reading a notification, a call, or a navigation prompt takes the audio on iOS. Only a
-// reading it stopped comes back; one paused before, or moved on from since, stays as it is.
-let interrupted = false;
+// Only a reading the interruption stopped comes back, not one paused before or moved on from since.
 readAloudController.subscribe(() => {
   if (readAloudController.getSnapshot().status !== "paused") interrupted = false;
 });
@@ -353,7 +362,8 @@ pcmAudioPlayer?.addListener("onRemoteCommand", ({ command }) => {
 });
 pcmAudioPlayer?.addListener("onInterruption", ({ began, shouldResume }) => {
   if (began) {
-    if (readAloudController.getSnapshot().status !== "playing") return;
+    const { status } = readAloudController.getSnapshot();
+    if (status !== "playing" && status !== "loading") return;
     readAloudController.pause();
     interrupted = true;
     return;

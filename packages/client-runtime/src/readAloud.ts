@@ -860,7 +860,12 @@ export function createReadAloudController(
         if (active !== owner) return;
         do {
           starting = true;
-          await next.play();
+          try {
+            await next.play();
+          } catch (error) {
+            // What paused it also kept it from starting, so resuming tries again.
+            if (!paused) throw error;
+          }
           if (active !== owner) return;
           starting = false;
           if (paused) {
@@ -945,6 +950,10 @@ export function createReadAloudController(
         }
       } catch {
         if (active !== owner) return;
+        if (paused) {
+          starting = false;
+          return;
+        }
         const resolve = await getMessages();
         if (active === owner) {
           release();

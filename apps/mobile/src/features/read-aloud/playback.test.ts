@@ -403,6 +403,35 @@ it("resumes after an iOS interruption only what it stopped, and follows the lock
     send("onInterruption", { began: false, shouldResume: true });
     await playing;
 
+    // A second notification lands while the first one's resume is activating the session.
+    const activating = Promise.withResolvers<void>();
+    const activated = Promise.withResolvers<void>();
+    vi.mocked(setAudioModeAsync).mockImplementationOnce(async () => {
+      activating.resolve();
+      await activated.promise;
+      throw new Error("Session is interrupted.");
+    });
+    send("onInterruption", { began: true, shouldResume: false });
+    send("onInterruption", { began: false, shouldResume: true });
+    await activating.promise;
+    send("onInterruption", { began: true, shouldResume: false });
+    activated.resolve();
+    await releaseAudioSession(acquireAudioSession("playback"));
+    expect(status()).toBe("paused");
+    playing = reached("playing");
+    send("onRemoteCommand", { command: "play" });
+    await playing;
+
+    // Dictation that starts during a notification keeps the audio.
+    send("onInterruption", { began: true, shouldResume: false });
+    const recorder = acquireAudioSession("recording");
+    send("onInterruption", { began: false, shouldResume: true });
+    expect(status()).toBe("paused");
+    await releaseAudioSession(recorder);
+    playing = reached("playing");
+    send("onRemoteCommand", { command: "play" });
+    await playing;
+
     send("onRemoteCommand", { command: "toggle" });
     expect(native.setNowPlaying).toHaveBeenLastCalledWith(
       expect.objectContaining({ playing: false }),
