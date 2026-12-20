@@ -95,6 +95,7 @@ import {
   needsWorkspaceFileContents,
 } from "./filePath";
 import { useWorkspaceFileAssetUrlState } from "./workspaceFileAssetUrl";
+import { rememberMarkdownViewMode, rememberedMarkdownViewMode } from "./markdownViewModePreference";
 import { MOBILE_FULL_FILE_MAX_BYTES, useFullFileText } from "./useFullFileText";
 
 function FilesBrowserHeader(props: {
@@ -724,7 +725,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       ? modeOverride.mode
       : targetLine !== null && filePreviewDelimiter({ name: relativePath ?? "" }) !== null
         ? "source"
-        : defaultViewMode(relativePath);
+        : (rememberedMarkdownViewMode(relativePath, targetLine) ?? defaultViewMode(relativePath));
   const resolvedActiveMode =
     isVideoFile || isAudioFile || isEpubFile ? "preview" : canPreview ? activeMode : "source";
   // Metadata is needed only to distinguish directories; file contents can load concurrently.
@@ -978,7 +979,10 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
               : gt({ context: "file view mode" })`Preview`,
             icon: filePreviewDelimiter({ name: relativePath }) ? "tablecells" : "eye",
             inline: true,
-            onPress: () => setModeOverride({ path: relativePath, mode: "preview" }),
+            onPress: () => {
+              rememberMarkdownViewMode(relativePath, "preview");
+              setModeOverride({ path: relativePath, mode: "preview" });
+            },
           } as const)
         : null,
       canToggleMode
@@ -987,7 +991,10 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             title: gt({ context: "file view mode, raw source text" })`Source`,
             icon: "doc.text",
             inline: true,
-            onPress: () => setModeOverride({ path: relativePath, mode: "source" }),
+            onPress: () => {
+              rememberMarkdownViewMode(relativePath, "source");
+              setModeOverride({ path: relativePath, mode: "source" });
+            },
           } as const)
         : null,
       readAloud.action,
