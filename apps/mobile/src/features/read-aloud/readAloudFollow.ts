@@ -12,6 +12,12 @@ export interface ReadAloudFeed {
   readonly measure: (callback: (view: ReadAloudSpan) => void) => void;
   readonly offset: () => number;
   readonly scrollBy: (delta: number) => void;
+  /** Whether the reading `id` shows here, for a file that covers the thread it was opened from. */
+  readonly shows?: (id: string) => boolean;
+  /** Scrolls to the part being read if the list unmounted it, or returns false if it is mounted. */
+  readonly reveal?: () => boolean;
+  /** The line read was measured. */
+  readonly tracked?: () => void;
 }
 
 /** Which way the word read lies when it is outside the feed's visible area. */
@@ -57,10 +63,11 @@ function updateAway() {
 
 /** The mounted thread feed; read aloud only reads replies on screen, so there is one. */
 export function registerReadAloudFeed(next: ReadAloudFeed) {
+  const covered = feed;
   feed = next;
   return () => {
     if (feed !== next) return;
-    feed = null;
+    feed = covered;
     lastRead = null;
     updateAway();
   };
@@ -87,6 +94,7 @@ export function subscribeReadAloudAway(listener: () => void) {
 export function scrollToReadAloud() {
   const current = feed;
   if (!current || !lastRead || !lastView) return;
+  if (current.reveal?.()) return;
   const top = lastRead.target.top - (current.offset() - lastRead.offset);
   current.scrollBy(top - (lastView.top + lastView.height * RETURN_TARGET));
 }
@@ -94,9 +102,11 @@ export function scrollToReadAloud() {
 /** Records where the line read in message `id` is, in window coordinates, for the way back. */
 export function trackReadAloud(id: string, target: ReadAloudSpan) {
   const current = feed;
+  if (current?.shows?.(id) === false) return;
   current?.measure((view) => {
     lastRead = { id, target, offset: current.offset() };
     lastView = view;
     updateAway();
+    current.tracked?.();
   });
 }

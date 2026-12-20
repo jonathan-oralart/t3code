@@ -115,6 +115,9 @@ subagent's prompt. Select it again to stop playback. Leaving the
 thread stops it; on mobile, screens opened over the thread, such as a file preview, keep it
 reading. Code blocks are skipped by default.
 
+Markdown and text files can be read the same way: use **Read aloud** in the file preview's toolbar,
+or in its **File actions** menu on mobile. On mobile, closing the file stops it.
+
 The paragraph and the word being read are highlighted, and the thread scrolls along until
 you scroll away. ElevenLabs reports when each word is spoken. For Grok TTS, OpenRouter and local
 models, the highlighted word is an estimate unless you download **Word timing** (about 200 MB) in

@@ -36,7 +36,6 @@ import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/Fi
 import { useMarkdownImageSource } from "../../native/useMarkdownImageSource";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import {
-  SelectableMarkdownText,
   type MarkdownImageRenderer,
   type NativeMarkdownTextStyle,
 } from "../../native/SelectableMarkdownText";
@@ -46,6 +45,7 @@ import {
   resolveWorkspaceFilePath,
 } from "./filePath";
 import { SourceFileSurface } from "./SourceFileSurface";
+import { FileMarkdownText, useFileReadAloudList } from "./fileReadAloud";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 
@@ -98,6 +98,7 @@ export function FileMarkdownPreview(props: {
   readonly markdown: string;
   readonly relativePath: string;
   readonly threadId: ThreadId | null;
+  readonly readAloudId?: string;
   readonly onRefresh?: () => Promise<void> | void;
 }) {
   const navigation = useNavigation();
@@ -247,8 +248,9 @@ export function FileMarkdownPreview(props: {
   const refreshControl = props.onRefresh ? (
     <RefreshControl refreshing={isPullRefreshing} onRefresh={() => void handlePullToRefresh()} />
   ) : undefined;
-  const renderMarkdown = (markdown: string) => (
-    <SelectableMarkdownText
+  const renderMarkdown = (markdown: string, index: number) => (
+    <FileMarkdownText
+      readAloud={readAloudChunks[index]}
       markdown={markdown}
       fileEmbedLabel={(href) =>
         markdownFileEmbedLabel(
@@ -279,6 +281,12 @@ export function FileMarkdownPreview(props: {
 
   // Only chunks near the viewport mount, so only they pay for the JS rewrites and native parse.
   const { chunks, definitions } = splitMarkdown(markdown);
+  const { viewportRef, listRef, readAloudChunks, onScroll } = useFileReadAloudList(
+    props.readAloudId,
+    markdown,
+    chunks,
+    definitions,
+  );
   if (chunks.some((chunk) => chunk.text.length > LARGE_MARKDOWN_CHUNK_MAX_CHARS)) {
     return (
       <SourceFileSurface
@@ -289,8 +297,10 @@ export function FileMarkdownPreview(props: {
     );
   }
   return (
-    <View className="flex-1 bg-sheet">
+    <View ref={viewportRef} collapsable={false} className="flex-1 bg-sheet">
       <LegendList
+        ref={listRef}
+        onScroll={onScroll}
         renderScrollComponent={NativeScrollView}
         contentInsetAdjustmentBehavior="automatic"
         refreshControl={refreshControl}
@@ -304,9 +314,9 @@ export function FileMarkdownPreview(props: {
         recycleItems={false}
         contentContainerStyle={{ paddingHorizontal: 18, paddingVertical: 18 }}
         ItemSeparatorComponent={ChunkSeparator}
-        renderItem={({ item }) => (
+        renderItem={({ item, index }) => (
           <View className="mx-auto w-full max-w-[760px]">
-            {renderMarkdown(withMarkdownDefinitions(item.text, definitions))}
+            {renderMarkdown(withMarkdownDefinitions(item.text, definitions), index)}
           </View>
         )}
       />

@@ -64,7 +64,7 @@ export function ReadAloudBar(props: {
   );
 }
 
-function ReadAloudBarControls(props: {
+export function ReadAloudBarControls(props: {
   readonly id: string;
   readonly status: "loading" | "playing" | "paused";
   readonly cached?: boolean | undefined;

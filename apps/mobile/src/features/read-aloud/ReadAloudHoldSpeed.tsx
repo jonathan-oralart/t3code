@@ -1,4 +1,3 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import { useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
@@ -19,17 +18,16 @@ const HOLD_EDGE_WIDTH = 80;
 const HOLD_DELAY_MS = 300;
 
 /**
- * The view around the thread feed: while a reply in this thread is read aloud, holding the feed's right edge
+ * The view around a thread feed or file: while it is read aloud, holding its right edge
  * plays it at 2×, or 3× when it already plays at 2× or faster, until the finger lifts.
  */
 export function ReadAloudHoldSpeedView({
-  environmentId,
-  threadId,
+  idPrefix,
   labelTop,
   ...viewProps
 }: ViewProps & {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
+  /** Starts the ids of the readings shown here. */
+  readonly idPrefix: string;
   readonly labelTop: number;
 }) {
   const gt = useGT();
@@ -38,10 +36,7 @@ export function ReadAloudHoldSpeedView({
   // Loading counts: each chunk of a long reply loads, and that must not end a hold.
   const readingId = useSyncExternalStore(readAloudController.subscribe, () => {
     const { id, status } = readAloudController.getSnapshot();
-    return (status === "playing" || status === "loading") &&
-      id?.startsWith(`${environmentId}:${threadId}:`)
-      ? id
-      : null;
+    return (status === "playing" || status === "loading") && id?.startsWith(idPrefix) ? id : null;
   });
   const [held, setHeld] = useState(false);
   const heldSpeed = speed >= 2 ? 3 : 2;

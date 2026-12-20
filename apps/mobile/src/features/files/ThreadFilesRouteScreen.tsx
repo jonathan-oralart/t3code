@@ -65,6 +65,7 @@ import { fileReturnToThreadAction } from "../threads/thread-inspector-navigation
 import { ThreadRouteScreen } from "../threads/ThreadRouteScreen";
 import { FilePreviewLoading, FilePreviewNotice } from "./FilePreviewFeedback";
 import { FileMarkdownPreview } from "./FileMarkdownPreview";
+import { FileReadAloudScreenContent, useFileReadAloud } from "./fileReadAloud";
 import { FileTreeBrowser } from "./FileTreeBrowser";
 import { useFileTreeEntries } from "./useFileTreeEntries";
 import { preloadWorkspaceFileContents } from "./preload-workspace-file";
@@ -250,6 +251,7 @@ function FileContent(props: {
   readonly threadId: ThreadId | null;
   readonly initialLine: number | null;
   readonly truncated: boolean;
+  readonly readAloudId?: string | undefined;
   /** Renders Markdown in lazily parsed chunks; set for files past the 1 MB preview. */
   readonly selectable: boolean;
   readonly selectedRowIds?: ReadonlyArray<string>;
@@ -359,6 +361,7 @@ function FileContent(props: {
           markdown={props.fileContents}
           relativePath={props.relativePath}
           threadId={props.threadId}
+          readAloudId={props.readAloudId}
           onRefresh={props.onRefresh}
         />
       ) : (
@@ -807,6 +810,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const fileContents = fullText ?? fileData?.contents ?? decodedText?.text ?? null;
   const fileTruncated =
     (fileData?.truncated === true && fullText === null) || decodedText?.truncated === true;
+  const readAloud = useFileReadAloud({ environmentId, cwd, relativePath, contents: fileContents });
   const mediaSource: MediaActionsSource | undefined =
     environmentId !== null &&
     relativePath !== null &&
@@ -986,6 +990,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             onPress: () => setModeOverride({ path: relativePath, mode: "source" }),
           } as const)
         : null,
+      readAloud.action,
       resolvedActiveMode === "source"
         ? ({
             id: "word-wrap",
@@ -1202,7 +1207,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
         onReturnToThread={handleReturnToThread}
         actions={fileMenuActions}
       />
-      <ScreenContent>
+      <FileReadAloudScreenContent readAloudId={readAloud.id}>
         <FileContent
           key={previewKey}
           activeMode={resolvedActiveMode}
@@ -1220,6 +1225,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           relativePath={relativePath}
           threadId={threadId}
           truncated={fileTruncated}
+          readAloudId={readAloud.id ?? undefined}
           selectable={selectingText}
           selectedRowIds={canQuoteLines ? commentSelection.selectedRowIds : undefined}
           onPressLine={
@@ -1239,7 +1245,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             onClear={commentSelection.clearSelection}
           />
         ) : null}
-      </ScreenContent>
+      </FileReadAloudScreenContent>
       <FilePreviewModal
         source={fullScreenPreview}
         onRequestClose={() => setFullScreenPreview(null)}

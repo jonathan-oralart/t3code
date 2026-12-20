@@ -2,28 +2,17 @@ import { useEffect, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
 import { Volume2Icon } from "lucide-react";
 import { readAloudButtonAction } from "@t3tools/client-runtime/read-aloud";
-import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
+import { spokenFileText } from "@t3tools/client-runtime/file-read-aloud";
 import { useClientSettings } from "~/hooks/useSettings";
 import { readAloudController } from "~/speech/readAloud";
 import { toastReadAloudError } from "../chat/ReadAloudButton";
 import { FileSurfaceAction } from "./fileSurfaceChrome";
 
-const FILE_ID_PREFIX = "file:";
-
-/** Not prefixed with a thread key, so reading a file is never taken for reading a reply. */
-export const fileReadAloudId = (environmentId: string, cwd: string, relativePath: string) =>
-  `${FILE_ID_PREFIX}${environmentId}:${cwd}:${relativePath}`;
-
-export const isFileReadAloudId = (id: string) => id.startsWith(FILE_ID_PREFIX);
-
-export const isReadAloudTextFile = (path: string) => /\.(?:txt|text)$/i.test(path);
-
-/**
- * What a file is read from. Speech treats it as Markdown, so plain text drops the indents that
- * would make it a code block; Markdown keeps its offsets for the highlights on the rendered file.
- */
-const spokenFileText = (contents: string, plainText: boolean) =>
-  plainText ? contents.replace(/^[ \t]+/gm, "") : maskMarkdownFrontmatter(contents);
+export {
+  fileReadAloudId,
+  isFileReadAloudId,
+  isReadAloudTextFile,
+} from "@t3tools/client-runtime/file-read-aloud";
 
 /** Reads a Markdown or text file aloud through the same player as replies. */
 export function FileReadAloudAction(props: {

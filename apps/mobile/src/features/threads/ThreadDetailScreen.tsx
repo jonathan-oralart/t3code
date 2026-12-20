@@ -1870,8 +1870,7 @@ function ThreadDetailBody(
         )
       ) : showContent ? (
         <ReadAloudHoldSpeedView
-          environmentId={props.environmentId}
-          threadId={props.selectedThread.id}
+          idPrefix={`${props.environmentId}:${props.selectedThread.id}:`}
           labelTop={navigationHeaderHeight + 12}
           style={{ flex: 1 }}
           onTouchStart={handleFeedTouchStart}
