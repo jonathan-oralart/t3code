@@ -5,7 +5,7 @@ import {
   type OrchestrationProjectShell,
 } from "@t3tools/contracts";
 import { dedupeHistoryPageBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
-import { latestReadableAssistantReplyFromItems } from "@t3tools/shared/read-aloud";
+import { latestReadableAssistantReplyFromItems } from "@t3tools/shared/read-aloud-replies";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";

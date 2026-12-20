@@ -1,6 +1,6 @@
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { readAloudController } from "../../speech/readAloud";
-import { collectContiguousReadAloudGroups } from "@t3tools/shared/read-aloud";
+import { collectContiguousReadAloudGroups } from "@t3tools/shared/read-aloud-replies";
 import { READ_ALOUD_PREWARM_WINDOW_MS } from "@t3tools/client-runtime/read-aloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";

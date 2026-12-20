@@ -9,7 +9,7 @@ import { READ_ALOUD_PREWARM_WINDOW_MS } from "@t3tools/client-runtime/read-aloud
 import {
   collectContiguousReadAloudGroups,
   type ReadAloudReplyGroupEntry,
-} from "@t3tools/shared/read-aloud";
+} from "@t3tools/shared/read-aloud-replies";
 import { ReadAloudButton } from "../read-aloud/ReadAloudButton";
 import { ReadAloudMarkdownText } from "../read-aloud/ReadAloudMarkdownText";
 import { readAloudFeedScrolled, registerReadAloudFeed } from "../read-aloud/readAloudFollow";

@@ -5,7 +5,7 @@ import { Volume2Icon } from "lucide-react";
 import { getClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { readThreadVisibleTurnItems } from "../../state/entities";
 import { readAloudButtonAction } from "@t3tools/client-runtime/read-aloud";
-import { latestReadableAssistantReplyFromItems } from "@t3tools/shared/read-aloud";
+import { latestReadableAssistantReplyFromItems } from "@t3tools/shared/read-aloud-replies";
 import { readAloudController, warmReadAloud } from "../../speech/readAloud";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";

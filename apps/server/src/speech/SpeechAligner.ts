@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
+import { spellAsSpoken, timeSpokenTokens } from "./spokenSpelling.ts";
 import type { SpeechSpan } from "./localSynthesisWorker.ts";
 import { MP3_ENCODER_DELAY_SAMPLES } from "./synthesisTimings.ts";
 import { estimateWords, textWords } from "./wordAlignment.ts";
@@ -68,153 +69,14 @@ export function alignerSpelling(word: string) {
   return spelled;
 }
 
-const ONES = [
-  "zero",
-  "one",
-  "two",
-  "three",
-  "four",
-  "five",
-  "six",
-  "seven",
-  "eight",
-  "nine",
-  "ten",
-  "eleven",
-  "twelve",
-  "thirteen",
-  "fourteen",
-  "fifteen",
-  "sixteen",
-  "seventeen",
-  "eighteen",
-  "nineteen",
-] as const;
-const TENS = [
-  "",
-  "",
-  "twenty",
-  "thirty",
-  "forty",
-  "fifty",
-  "sixty",
-  "seventy",
-  "eighty",
-  "ninety",
-] as const;
-
-function spellInteger(value: number): string[] {
-  if (!Number.isInteger(value) || value < 0 || value > 9999) return [];
-  if (value < 20) return [ONES[value]!];
-  if (value < 100) {
-    const ten = TENS[Math.floor(value / 10)]!;
-    const rem = value % 10;
-    return rem ? [ten, ONES[rem]!] : [ten];
-  }
-  if (value < 1000) {
-    const head = [ONES[Math.floor(value / 100)]!, "hundred"];
-    const rem = value % 100;
-    return rem ? [...head, ...spellInteger(rem)] : head;
-  }
-  const head = [ONES[Math.floor(value / 1000)]!, "thousand"];
-  const rem = value % 1000;
-  return rem ? [...head, ...spellInteger(rem)] : head;
-}
-
-function spellNumberPart(raw: string, hasUnitOrSymbol: boolean): string[] {
-  const cleaned = raw.replace(/,/g, "");
-  const [intPart, fracPart] = cleaned.split(".");
-  if (!intPart || !/^\d{1,4}$/.test(intPart)) return [];
-  const intVal = Number(intPart);
-  // Skip bare 4-digit years (e.g. 2026) which TTS reads as "twenty twenty six".
-  if (!hasUnitOrSymbol && !raw.includes(",") && !fracPart && intVal >= 1900 && intVal <= 2099) {
-    return [];
-  }
-  const out = spellInteger(intVal);
-  if (out.length === 0) return [];
-  if (fracPart !== undefined) {
-    if (!/^\d{1,3}$/.test(fracPart)) return [];
-    out.push("point");
-    for (const digit of fracPart) out.push(ONES[Number(digit)]!);
-  }
-  return out;
-}
-
-const NUMERIC_TOKEN_RE =
-  /^([([{<~#+$€£]*)(\d{1,3}(?:,\d{3})*(?:\.\d{1,3})?|\d{1,4}(?:\.\d{1,3})?)(?:[–—-](\d{1,3}(?:,\d{3})*(?:\.\d{1,3})?|\d{1,4}(?:\.\d{1,3})?))?(%|ms|s|m|x|×)?[)\]},.;:!?]*$/;
-const NUMBER_HYPHEN_WORD_RE = /^[([{<]*(\d{1,4})[–—-]([a-zA-Z]+)[)\]},.;:!?]*$/;
-
-function looksNumeric(word: string) {
-  return NUMERIC_TOKEN_RE.test(word);
-}
-
-function spellEnglishToken(word: string, previousWord: string | undefined): string[] | undefined {
-  const bare = word.replace(/^[([{<]+|[)\]},.;:!?]+$/g, "");
-  // Dropping a long address can pull the preceding words into its audio. Keep the
-  // digits as alignment anchors even when the voice groups them into larger numbers.
-  if (
-    /^(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?$/.test(bare) ||
-    /^[a-zA-Z][a-zA-Z0-9.-]*:\d{1,5}$/.test(bare)
-  ) {
-    return bare
-      .toLowerCase()
-      .match(/[a-z]+|[.:\d]/g)!
-      .map((part) => {
-        if (part === ".") return "dot";
-        if (part === ":") return "colon";
-        return ONES[Number(part)] ?? part;
-      });
-  }
-  if (bare === "%") return ["percent"];
-  if (previousWord && looksNumeric(previousWord)) {
-    if (bare === "s") return ["seconds"];
-    if (bare === "ms") return ["milliseconds"];
-  }
-  const compound = NUMBER_HYPHEN_WORD_RE.exec(word);
-  if (compound) {
-    const numWords = spellNumberPart(compound[1]!, true);
-    const tail = alignerSpelling(compound[2]!);
-    if (numWords.length > 0 && tail) return [...numWords, tail];
-  }
-  const match = NUMERIC_TOKEN_RE.exec(word);
-  if (!match) return undefined;
-  const [, prefix, first, second, unit] = match;
-  if (!first) return undefined;
-  const hasUnitOrSymbol = Boolean(unit || second || /[~#$€£]/.test(prefix ?? ""));
-  const out = spellNumberPart(first, hasUnitOrSymbol);
-  if (out.length === 0) return undefined;
-  if (second) {
-    const endWords = spellNumberPart(second, true);
-    if (endWords.length === 0) return undefined;
-    out.push(...endWords);
-  }
-  if (unit === "%") out.push("percent");
-  else if (unit === "s") out.push(first === "1" && !second ? "second" : "seconds");
-  else if (unit === "ms") out.push("milliseconds");
-  else if (unit === "m") out.push(first === "1" && !second ? "minute" : "minutes");
-  return out;
-}
-
-function isLikelyEnglishSpan(text: string, span: SpeechSpan, code: string) {
-  if (code === "en") return true;
-  if (code !== "auto" && code !== "und") return false;
-  let ascii = 0;
-  let nonAscii = 0;
-  for (const ch of text.slice(span.start, span.end)) {
-    if (/[a-zA-Z]/.test(ch)) ascii++;
-    else if (/\p{L}/u.test(ch)) nonAscii++;
-  }
-  return ascii > 0 && nonAscii / (ascii + nonAscii) < 0.05;
-}
-
 /**
- * A stretch's `words`, timed from `aligned`: each token consumes `counts[i]` aligned words
- * (spanning from its first to its last), and tokens with count 0 are spread between neighbors.
+ * A stretch's `words`, timed from `aligned`: the aligner's times for the words it spelled, given
+ * in order, and the rest spread between their timed neighbors.
  */
 function timeSpanWords(
   text: string,
   words: ReturnType<typeof textWords>,
-  counts: ReadonlyArray<number>,
+  spelled: ReadonlyArray<boolean>,
   aligned: ReadonlyArray<{ readonly startSeconds: number; readonly endSeconds: number }>,
   audio: { readonly startSeconds: number; readonly endSeconds: number },
 ): SpeechSynthesisWord[] {
@@ -222,52 +84,22 @@ function timeSpanWords(
   let next = 0;
   let untimed: Array<{ readonly start: number; readonly end: number }> = [];
   let previousEnd = audio.startSeconds;
-  let alignedDuration = 0;
-  let alignedChars = 0;
-  let prevAlignedDuration = 0;
-  let prevAlignedChars = 0;
   const spread = (until: number) => {
     if (untimed.length) out.push(...estimateWords(text, untimed, previousEnd, until));
     untimed = [];
   };
   words.forEach((word, index) => {
-    const count = counts[index] ?? 0;
-    const first = count > 0 ? aligned[next] : undefined;
-    const last = count > 0 ? aligned[next + count - 1] : undefined;
-    if (count > 0) next += count;
-    if (!first || !last) {
+    const timed = spelled[index] ? aligned[next++] : undefined;
+    if (!timed) {
       untimed.push(word);
       return;
     }
-    const startSeconds = audio.startSeconds + first.startSeconds;
+    const startSeconds = audio.startSeconds + timed.startSeconds;
     spread(startSeconds);
-    const endSeconds = audio.startSeconds + last.endSeconds;
+    const endSeconds = audio.startSeconds + timed.endSeconds;
     out.push({ ...word, startSeconds, endSeconds });
-    prevAlignedDuration = alignedDuration;
-    prevAlignedChars = alignedChars;
-    alignedDuration += Math.max(0, endSeconds - startSeconds);
-    alignedChars += Math.max(1, word.end - word.start);
     previousEnd = endSeconds;
   });
-  // MMS has no trailing wildcard after the final aligned word, so trailing untimed tokens (such as
-  // mixed hashes or non-Latin words) cause the last aligned word to stretch to the end of the PCM.
-  if (
-    untimed.length > 0 &&
-    out.length > 0 &&
-    untimed.some((word) => /[\p{L}\p{N}]/u.test(text.slice(word.start, word.end)))
-  ) {
-    const lastAligned = out[out.length - 1]!;
-    const secPerChar =
-      prevAlignedChars > 0
-        ? Math.min(0.12, Math.max(0.04, prevAlignedDuration / prevAlignedChars))
-        : 0.07;
-    const maxDuration = Math.max(0.15, (lastAligned.end - lastAligned.start) * secPerChar * 1.25);
-    const cappedEnd = lastAligned.startSeconds + maxDuration;
-    if (lastAligned.endSeconds > cappedEnd) {
-      out[out.length - 1] = { ...lastAligned, endSeconds: cappedEnd };
-      previousEnd = cappedEnd;
-    }
-  }
   spread(audio.endSeconds);
   return out;
 }
@@ -309,22 +141,10 @@ const make = Effect.gen(function* () {
       let end = low;
       while (end < allWords.length && allWords[end]!.end <= span.end) end++;
       const words = allWords.slice(low, end);
-      const expandEnglish = isLikelyEnglishSpan(text, span, code);
-      const tokenTexts = words.map((word) => text.slice(word.start, word.end));
-      const tokenSpellings: ReadonlyArray<ReadonlyArray<string>> = tokenTexts.map((raw, idx) => {
-        if (expandEnglish) {
-          const expanded = spellEnglishToken(raw, idx > 0 ? tokenTexts[idx - 1] : undefined);
-          if (expanded && expanded.length > 0) return expanded;
-        }
-        // Mixed digit+letter tokens (e.g. git SHAs like 1700759f or version strings) lose their
-        // digits in alignerSpelling, anchoring only a stray letter at the end; leave them untimed
-        // so they span the full gap between their neighbors instead of stalling on the prior word.
-        if (/\d/.test(raw)) return [];
-        const spelled = alignerSpelling(raw);
-        return spelled ? [spelled] : [];
-      });
-      const counts = tokenSpellings.map((entry) => entry.length);
-      const transcript = tokenSpellings.flat().join(" ");
+      const spellings = words.map((word) => alignerSpelling(text.slice(word.start, word.end)));
+      spellAsSpoken(spellings, text, span, words, code);
+      const spelled = spellings.map((spelling) => !!spelling);
+      const transcript = spellings.filter((spelling) => !!spelling).join(" ");
       const aligned = transcript
         ? yield* local
             .align({
@@ -337,14 +157,15 @@ const make = Effect.gen(function* () {
               Effect.catchCause((cause) =>
                 Effect.logWarning("Word timing failed.", cause).pipe(Effect.as([])),
               ),
+              Effect.map((timed) => timeSpokenTokens(spellings, text, words, timed)),
             )
         : [];
       // Without a time for every word it spelled, the words are spread over the audio instead.
-      const complete = aligned.length === tokenSpellings.flat().length;
+      const complete = aligned.length === spelled.filter(Boolean).length;
       return timeSpanWords(
         text,
         words,
-        complete ? counts : counts.map(() => 0),
+        complete ? spelled : spelled.map(() => false),
         complete ? aligned : [],
         bounds,
       );

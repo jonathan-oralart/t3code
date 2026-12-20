@@ -30,10 +30,8 @@ import {
   READ_ALOUD_LEVEL_INTERVAL_MS,
   readAloudBlockFrom,
   readAloudPosition,
-  readAloudSentencePosition,
   readAloudSentenceStart,
   readAloudSpeech,
-  readAloudStepStart,
   smoothReadAloudLevel,
   splitReadAloudSpans,
   spokenWordAt,
@@ -42,6 +40,10 @@ import {
   type ReadAloudWords,
   type SpeakMath,
 } from "@t3tools/shared/read-aloud";
+import {
+  readAloudSentencePosition,
+  readAloudStepStart,
+} from "@t3tools/shared/read-aloud-sentences";
 import { prepareReadAloudEmoji } from "./readAloudEmoji.ts";
 import { mSource, msg, type M } from "gt-i18n";
 

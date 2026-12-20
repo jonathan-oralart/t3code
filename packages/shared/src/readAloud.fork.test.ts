@@ -1,13 +1,11 @@
 import { expect, it } from "vite-plus/test";
+import { readAloudPosition, readAloudSpeech } from "./readAloud.ts";
 import {
   collectContiguousReadAloudGroups,
   joinReadAloudSegments,
   latestReadableAssistantReplyFromItems,
-  readAloudPosition,
-  readAloudSpeech,
-  readAloudStepStart,
-  readAloudSentenceStarts,
-} from "./readAloud.ts";
+} from "./readAloudReplies.ts";
+import { readAloudSentenceStarts, readAloudStepStart } from "./readAloudSentences.ts";
 
 it("reads git commit hashes as commit plus 3 chars and cues the displayed hash", () => {
   const markdown =

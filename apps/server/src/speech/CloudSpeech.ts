@@ -1,5 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- reads Google ADC credentials from disk for Vertex auth.
-import * as NodeFS from "node:fs";
 import {
   SpeechSynthesisError,
   type CloudSpeechSynthesisProvider,
@@ -24,7 +22,6 @@ import {
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
-import { splitReadAloudSpans } from "@t3tools/shared/read-aloud";
 import {
   cloudSpeechLanguages,
   effectiveSpeechLanguage,
@@ -32,13 +29,9 @@ import {
 } from "@t3tools/shared/speech";
 import * as Context from "effect/Context";
 import * as ByteSize from "effect/ByteSize";
-import * as Cause from "effect/Cause";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Stream from "effect/Stream";
-import * as SubscriptionRef from "effect/SubscriptionRef";
-import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -50,6 +43,12 @@ import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import { applySpeechAliases, speechRecognitionWords } from "./customWords.ts";
 import { removeSpeechFillerWords } from "./fillerWords.ts";
 import { decodeSpeechPcm, SpeechInvalidAudioError } from "./SpeechService.ts";
+import {
+  authorizeGemini,
+  makeGeminiBackend,
+  makeGeminiPieces,
+  synthesisSpans,
+} from "./GeminiSpeech.ts";
 import { alignedWords, mp3Duration, type CharacterAlignment } from "./synthesisTimings.ts";
 
 const isSynthesisError = Schema.is(SpeechSynthesisError);
@@ -141,51 +140,6 @@ const decodeElevenLabsVoices = Schema.decodeUnknownEffect(
   ),
 );
 
-const decodeGoogleModels = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      models: Schema.optionalKey(
-        Schema.Array(
-          Schema.Struct({
-            name: Schema.String,
-            displayName: Schema.optionalKey(Schema.String),
-            supportedGenerationMethods: Schema.optionalKey(Schema.Array(Schema.String)),
-          }),
-        ),
-      ),
-    }),
-  ),
-);
-
-const decodeGoogleAudioChunk = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      candidates: Schema.optionalKey(
-        Schema.Array(
-          Schema.Struct({
-            content: Schema.optionalKey(
-              Schema.Struct({
-                parts: Schema.optionalKey(
-                  Schema.Array(
-                    Schema.Struct({
-                      inlineData: Schema.optionalKey(
-                        Schema.Struct({
-                          mimeType: Schema.optionalKey(Schema.String),
-                          data: Schema.String,
-                        }),
-                      ),
-                    }),
-                  ),
-                ),
-              }),
-            ),
-          }),
-        ),
-      ),
-    }),
-  ),
-);
-
 const endpoints = {
   openai: { url: "https://api.openai.com/v1/audio/transcriptions", model: "gpt-transcribe" },
   xai: { url: "https://api.x.ai/v1/stt", model: "grok-voice-transcribe-2.0" },
@@ -198,75 +152,12 @@ const MAX_ELEVENLABS_CATALOG_BYTES = 4 * 1024 * 1024;
 const ELEVENLABS_DEFAULT_MODEL = "eleven_multilingual_v2";
 // George, a premade voice every account has, as in ElevenLabs' own examples.
 const ELEVENLABS_DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb";
-const GOOGLE_API = "https://generativelanguage.googleapis.com";
-const VERTEX_GLOBAL_API = "https://aiplatform.googleapis.com";
-const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
-const GOOGLE_TTS_RATE = 24_000;
-
-const decodeGoogleOAuthToken = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      access_token: Schema.String,
-      expires_in: Schema.optionalKey(Schema.Number),
-    }),
-  ),
-);
-
-type GoogleAdcFile = {
-  readonly type?: string;
-  readonly client_id?: string;
-  readonly client_secret?: string;
-  readonly refresh_token?: string;
-  readonly quota_project_id?: string;
-};
-
-function readGoogleAdc(): {
-  readonly clientId: string;
-  readonly clientSecret: string;
-  readonly refreshToken: string;
-  readonly project: string;
-} | null {
-  if (process.env.VITEST || process.env.NODE_ENV === "test") return null;
-  const home = process.env.HOME;
-  if (!home) return null;
-  const adcPath =
-    process.env.GOOGLE_APPLICATION_CREDENTIALS ||
-    `${home}/.config/gcloud/application_default_credentials.json`;
-  try {
-    if (!NodeFS.existsSync(adcPath)) return null;
-    const parsed = JSON.parse(NodeFS.readFileSync(adcPath, "utf8")) as GoogleAdcFile;
-    if (
-      parsed.type !== "authorized_user" ||
-      !parsed.client_id ||
-      !parsed.client_secret ||
-      !parsed.refresh_token ||
-      !parsed.quota_project_id
-    ) {
-      return null;
-    }
-    return {
-      clientId: parsed.client_id,
-      clientSecret: parsed.client_secret,
-      refreshToken: parsed.refresh_token,
-      project: parsed.quota_project_id,
-    };
-  } catch {
-    return null;
-  }
-}
-const GOOGLE_TTS_VOICES = ["Umbriel", "Laomedeia", "Kore", "Autonoe", "Alnilam"] as const;
-const GOOGLE_DEFAULT_MODEL = "gemini-2.5-flash-preview-tts";
-const GOOGLE_FALLBACK_MODELS = [
-  { id: "gemini-2.5-flash-preview-tts", name: "Gemini 2.5 Flash TTS" },
-  { id: "gemini-2.5-pro-preview-tts", name: "Gemini 2.5 Pro TTS" },
-] as const;
-
-// ElevenLabs and Google authenticate with provider-specific headers rather than bearer tokens.
+// ElevenLabs authenticates with its own header rather than a bearer token.
 const authorize = (provider: CloudSpeechProvider, key: string) =>
   provider === "elevenlabs"
     ? HttpClientRequest.setHeader("xi-api-key", key)
     : provider === "google"
-      ? HttpClientRequest.setHeader("x-goog-api-key", key)
+      ? authorizeGemini(key)
       : HttpClientRequest.bearerToken(Redacted.make(key));
 const OPENROUTER_CATALOG_URL =
   "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true";
@@ -287,7 +178,7 @@ function synthesisErrorReason(status: number): SpeechSynthesisError["reason"] {
       : "unavailable";
 }
 
-type SynthesisBackend = {
+export type SynthesisBackend = {
   catalog: Omit<SpeechSynthesisCatalog, "models" | "error">;
   models: Effect.Effect<
     { models: SpeechSynthesisCatalog["models"] },
@@ -338,45 +229,8 @@ export type SpeechSynthesisPart =
 // gpt-4o-mini-tts accepts 2,000 tokens, which Chinese or Japanese reaches near 2,000 characters,
 // and OpenRouter's Seed Audio accepts 3,000 characters. Pieces stream back to back, so small is cheap.
 const CLOUD_SYNTHESIS_TEXT_LIMIT = 1000;
-const GOOGLE_FIRST_PIECE_LIMIT = 240;
-// Gemini returns PCM without word timings, so each piece must finish synthesizing and force-aligning
-// before playback catches up to it (at 1.5x, 1,000-char pieces stall highlights for 5+ seconds).
-const GOOGLE_PIECE_LIMIT = 350;
 const XAI_SPEECH_RATE = 24_000;
 const SYNTHESIS_STALL_TIMEOUT = "30 seconds";
-// Gemini's first piece, kept so a reply prewarmed (or played) within the hour starts with no wait.
-// Clients warm every thread's finished reply; a piece is at most ~15 s of PCM (~0.7 MB).
-const GOOGLE_PIECE_CACHE_SIZE = 32;
-const GOOGLE_PIECE_CACHE_TTL_MS = 60 * 60_000;
-
-/** Keeps Gemini's first piece short for TTFB and subsequent pieces small enough to align ahead of playback. */
-function splitGoogleSpans(text: string) {
-  const trimmed = text.trim();
-  if (trimmed.length <= GOOGLE_FIRST_PIECE_LIMIT) {
-    return splitReadAloudSpans(text, GOOGLE_PIECE_LIMIT);
-  }
-  const leadOffset = text.length - text.trimStart().length;
-  const window = trimmed.slice(0, GOOGLE_FIRST_PIECE_LIMIT);
-  const sentence = [...window.matchAll(/[.!?؟۔](?:\s|$)|[。！？]["'”’）」』]?/gu)].at(-1);
-  if (!sentence) {
-    return splitReadAloudSpans(text, GOOGLE_PIECE_LIMIT);
-  }
-  const cut = sentence.index + sentence[0].length;
-  const firstText = trimmed.slice(0, cut).trim();
-  const restRaw = trimmed.slice(cut);
-  const restTrimmed = restRaw.trim();
-  if (!firstText || !restTrimmed) {
-    return splitReadAloudSpans(text, GOOGLE_PIECE_LIMIT);
-  }
-  const restOffset = leadOffset + cut + (restRaw.length - restRaw.trimStart().length);
-  return [
-    { start: leadOffset, text: firstText },
-    ...splitReadAloudSpans(restTrimmed, GOOGLE_PIECE_LIMIT).map((span) => ({
-      start: restOffset + span.start,
-      text: span.text,
-    })),
-  ];
-}
 
 function elevenLabsAudioBody(
   audio: ArrayBuffer,
@@ -551,7 +405,7 @@ export const layer = Layer.effect(
     });
     const loadSynthesisModels = Effect.fn("CloudSpeech.synthesisModels")(
       function* (provider: CloudSpeechSynthesisProvider) {
-        if (provider === "xai" || provider === "elevenlabs" || provider === "google") {
+        if (provider === "xai" || provider === "elevenlabs") {
           const source = (yield* credentials)[provider];
           const key = yield* resolveKey(
             source,
@@ -571,46 +425,12 @@ export const layer = Layer.effect(
             if (response.status !== 200)
               return yield* new SpeechSynthesisError({
                 provider,
-                reason:
-                  provider === "google" && response.status === 400
-                    ? "rejected-key"
-                    : synthesisErrorReason(response.status),
+                reason: synthesisErrorReason(response.status),
               });
             return new TextDecoder().decode(
               yield* readSynthesisBody(response, provider, MAX_ELEVENLABS_CATALOG_BYTES),
             );
           });
-          if (provider === "google") {
-            const { models: listed = [] } = yield* get(
-              `${GOOGLE_API}/v1beta/models?pageSize=1000`,
-            ).pipe(Effect.flatMap(decodeGoogleModels), Effect.mapError(unavailable));
-            const discovered = listed
-              .map((entry) => ({
-                id: entry.name.replace(/^models\//, ""),
-                name: entry.displayName?.trim() || entry.name.replace(/^models\//, ""),
-                methods: entry.supportedGenerationMethods,
-              }))
-              .filter(
-                (entry) =>
-                  entry.id.toLowerCase().includes("tts") &&
-                  (!entry.methods || entry.methods.includes("generateContent")),
-              )
-              .sort((a, b) => {
-                const aFlash = a.id.includes("flash") ? 0 : 1;
-                const bFlash = b.id.includes("flash") ? 0 : 1;
-                return aFlash - bFlash || b.id.localeCompare(a.id);
-              })
-              .map(({ id, name }) => ({ id, name, voices: [...GOOGLE_TTS_VOICES] }));
-            return {
-              models:
-                discovered.length > 0
-                  ? discovered
-                  : GOOGLE_FALLBACK_MODELS.map((entry) => ({
-                      ...entry,
-                      voices: [...GOOGLE_TTS_VOICES],
-                    })),
-            };
-          }
           if (provider === "elevenlabs") {
             const [models, { voices }] = yield* Effect.all([
               get(`${ELEVENLABS_API}/v1/models`).pipe(
@@ -688,75 +508,6 @@ export const layer = Layer.effect(
     const openRouterSpeechModels = yield* Effect.cachedWithTTL(
       loadSynthesisModels("openrouter"),
       (exit) => (Exit.isSuccess(exit) ? "10 minutes" : 0),
-    );
-    const GOOGLE_MODELS_CACHE_TTL_MS = 10 * 60_000;
-    let googleModelsCache: {
-      credential: SettingsSecretValue;
-      expiresAt: number;
-      value: { models: ReadonlyArray<SpeechSynthesisCatalog["models"][number]> };
-    } | null = null;
-    const googleSpeechModels = Effect.gen(function* () {
-      const source = (yield* credentials).google;
-      const now = yield* Clock.currentTimeMillis;
-      if (
-        source &&
-        googleModelsCache &&
-        now < googleModelsCache.expiresAt &&
-        sameCredential(source, googleModelsCache.credential)
-      ) {
-        return googleModelsCache.value;
-      }
-      const value = yield* loadSynthesisModels("google");
-      const current = (yield* credentials).google;
-      if (current) {
-        const fetchedAt = yield* Clock.currentTimeMillis;
-        googleModelsCache = {
-          credential: current,
-          expiresAt: fetchedAt + GOOGLE_MODELS_CACHE_TTL_MS,
-          value,
-        };
-      }
-      return value;
-    });
-    // Cache Vertex AI OAuth2 access tokens in memory (~55 min) so synthesis avoids AI Studio's
-    // 100 req/day per-model cap without spawning `gcloud` on every request.
-    let vertexTokenCache: {
-      readonly accessToken: string;
-      readonly project: string;
-      readonly expiresAt: number;
-    } | null = null;
-    const resolveVertexAuth = Effect.fnUntraced(
-      function* () {
-        const now = yield* Clock.currentTimeMillis;
-        if (vertexTokenCache && now < vertexTokenCache.expiresAt) return vertexTokenCache;
-        const adc = readGoogleAdc();
-        if (!adc) return null;
-        const body = new URLSearchParams({
-          client_id: adc.clientId,
-          client_secret: adc.clientSecret,
-          refresh_token: adc.refreshToken,
-          grant_type: "refresh_token",
-        }).toString();
-        const response = yield* execute(
-          HttpClientRequest.post(GOOGLE_OAUTH_TOKEN_URL).pipe(
-            HttpClientRequest.bodyText(body, "application/x-www-form-urlencoded"),
-          ),
-        );
-        if (response.status !== 200) return null;
-        const payload = new TextDecoder().decode(
-          yield* readSynthesisBody(response, "google", 64 * 1024),
-        );
-        const { access_token, expires_in = 3600 } = yield* decodeGoogleOAuthToken(payload);
-        const refreshedAt = yield* Clock.currentTimeMillis;
-        const next = {
-          accessToken: access_token,
-          project: adc.project,
-          expiresAt: refreshedAt + Math.max(60, expires_in - 300) * 1000,
-        };
-        vertexTokenCache = next;
-        return next;
-      },
-      (effect) => effect.pipe(Effect.orElseSucceed(() => null)),
     );
     const synthesisBackends = {
       xai: {
@@ -868,78 +619,17 @@ export const layer = Layer.effect(
             })),
           ),
       },
-      google: {
-        catalog: {
-          defaultModel: "",
-          apiKeyProvider: "google",
-          supportsModelSelection: true,
-          supportsVoiceSelection: true,
-          // Gemini has no speed parameter; streaming 1x audio lets clients change rate cleanly without double time-stretching.
-          speedAppliedByProvider: false,
-        },
-        models: googleSpeechModels,
-        request: Effect.fnUntraced(function* (input: SpeechSynthesisRequest) {
-          const model = encodeURIComponent(input.model || GOOGLE_DEFAULT_MODEL);
-          const payload = {
-            // Gemini sometimes skips a line after a newline, such as a trailing "1. Heading.", and
-            // blocks already end in punctuation, so spaces keep the pauses and every word.
-            contents: [{ role: "user", parts: [{ text: input.text.replaceAll("\n", " ") }] }],
-            generationConfig: {
-              responseModalities: ["AUDIO"],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: {
-                    voiceName: input.voice || GOOGLE_TTS_VOICES[0],
-                  },
-                },
-              },
-            },
-          };
-          const vertex = yield* resolveVertexAuth();
-          if (vertex) {
-            return HttpClientRequest.post(
-              `${VERTEX_GLOBAL_API}/v1/projects/${encodeURIComponent(
-                vertex.project,
-              )}/locations/global/publishers/google/models/${model}:streamGenerateContent?alt=sse`,
-            ).pipe(
-              HttpClientRequest.bearerToken(Redacted.make(vertex.accessToken)),
-              HttpClientRequest.setHeader("x-goog-user-project", vertex.project),
-              HttpClientRequest.bodyJsonUnsafe(payload),
-            );
-          }
-          return HttpClientRequest.post(
-            `${GOOGLE_API}/v1beta/models/${model}:streamGenerateContent?alt=sse`,
-          ).pipe(HttpClientRequest.bodyJsonUnsafe(payload));
-        }),
-        pcmFormat: () => ({ rate: GOOGLE_TTS_RATE, channels: 1 }),
-        pcmStream: (response) =>
-          response.stream.pipe(
-            Stream.decodeText(),
-            Stream.splitLines,
-            Stream.map((line) => line.trim()),
-            Stream.filter((line) => line.startsWith("data:")),
-            Stream.map((line) => line.slice(5).trim()),
-            Stream.filter((payload) => payload !== "" && payload !== "[DONE]"),
-            Stream.mapEffect((payload) => decodeGoogleAudioChunk(payload)),
-            Stream.flatMap((chunk) => {
-              const buffers: Uint8Array[] = [];
-              for (const candidate of chunk.candidates ?? []) {
-                for (const part of candidate.content?.parts ?? []) {
-                  if (part.inlineData?.data) {
-                    buffers.push(Uint8Array.from(Buffer.from(part.inlineData.data, "base64")));
-                  }
-                }
-              }
-              return Stream.fromIterable(buffers);
-            }),
-          ),
-        errorReason: (status) =>
-          status === 404 ? "model-unavailable" : synthesisErrorReason(status),
-      },
+      google: makeGeminiBackend({
+        credentials,
+        resolveKey,
+        execute,
+        readSynthesisBody,
+        synthesisErrorReason,
+      }),
     } satisfies Record<CloudSpeechSynthesisProvider, SynthesisBackend>;
     const synthesisModels = Effect.fn("CloudSpeech.synthesisCatalog")(function* (
       provider: CloudSpeechSynthesisProvider,
-    ): Effect.fn.Return<SpeechSynthesisCatalog, SpeechSynthesisError | ServerSettingsError> {
+    ) {
       const backend: SynthesisBackend = synthesisBackends[provider];
       return yield* backend.models.pipe(
         Effect.map(({ models }) => ({
@@ -975,11 +665,9 @@ export const layer = Layer.effect(
         const current = (yield* credentials)[provider];
         if (!current || !source || !sameCredential(source, current))
           return yield* new SpeechSynthesisError({ provider, reason: "key-changed" });
-        const authorizedRequest =
-          provider === "google" && synthesisRequest.headers.authorization
-            ? synthesisRequest
-            : synthesisRequest.pipe(authorize(provider, key));
-        const response = yield* execute(authorizedRequest).pipe(Effect.mapError(unavailable));
+        const response = yield* execute(synthesisRequest.pipe(authorize(provider, key))).pipe(
+          Effect.mapError(unavailable),
+        );
         if (response.status < 200 || response.status >= 300)
           return yield* new SpeechSynthesisError({
             provider,
@@ -1008,9 +696,7 @@ export const layer = Layer.effect(
             streamingMp3Encoder(format.rate, format.channels),
           );
           let seconds = 0;
-          return limited(
-            backend.pcmStream ? backend.pcmStream(response, input) : response.stream,
-          ).pipe(
+          return limited(backend.pcmStream?.(response, input) ?? response.stream).pipe(
             Stream.flatMap((chunk) => {
               const { pcm, mp3 } = encoder.push(chunk);
               const parts: SpeechSynthesisPart[] = [];
@@ -1076,191 +762,28 @@ export const layer = Layer.effect(
           }),
         ),
     );
-    // Gemini's first pieces, by everything that shapes their audio. An entry is shared while it is
-    // still being made, so a reply played during its prewarm joins it instead of asking twice.
-    type CachedPiece = {
-      readonly credential: SettingsSecretValue;
-      expiresAt: number;
-      readonly parts: Array<SpeechSynthesisPart>;
-      readonly progress: SubscriptionRef.SubscriptionRef<{
-        readonly count: number;
-        readonly done: boolean;
-      }>;
-      failure?: SpeechSynthesisError | ServerSettingsError;
-    };
-    const GOOGLE_PREWARM_RATE_LIMIT_COOLDOWN_MS = 60_000;
-    let googlePrewarmBlockedUntil = 0;
-    const googlePieces = new Map<string, CachedPiece>();
-    // The request builder's own defaults, so an empty model or voice names the same audio.
-    const googlePieceKey = (input: SpeechSynthesisRequest) =>
-      JSON.stringify([
-        input.model || GOOGLE_DEFAULT_MODEL,
-        input.voice || GOOGLE_TTS_VOICES[0],
-        input.language,
-        input.text,
-      ]);
-    const replayPiece = (entry: CachedPiece) =>
-      SubscriptionRef.changes(entry.progress).pipe(
-        Stream.takeUntil((progress) => progress.done),
-        Stream.mapAccum(
-          () => 0,
-          (sent, progress) => [progress.count, entry.parts.slice(sent, progress.count)] as const,
-        ),
-        Stream.concat(
-          Stream.suspend(() => (entry.failure ? Stream.fail(entry.failure) : Stream.empty)),
-        ),
-      );
-    /** The cached or in-flight audio of one Gemini piece, starting it if there is none. */
-    const cachedGooglePiece = Effect.fnUntraced(function* (input: SpeechSynthesisRequest) {
-      const credential = (yield* credentials).google;
-      if (!credential)
-        return yield* new SpeechSynthesisError({ provider: "google", reason: "missing-key" });
-      const now = yield* Clock.currentTimeMillis;
-      for (const [key, entry] of googlePieces)
-        if (entry.expiresAt <= now || !sameCredential(entry.credential, credential))
-          googlePieces.delete(key);
-      const key = googlePieceKey(input);
-      const cached = googlePieces.get(key);
-      if (cached) {
-        // Most recently used last, so the oldest is evicted first. Each use restarts the TTL, so a
-        // client that confirmed a piece can count on it for the TTL from then.
-        cached.expiresAt = now + GOOGLE_PIECE_CACHE_TTL_MS;
-        googlePieces.delete(key);
-        googlePieces.set(key, cached);
-        return replayPiece(cached);
-      }
-      const entry: CachedPiece = {
-        credential,
-        expiresAt: now + GOOGLE_PIECE_CACHE_TTL_MS,
-        parts: [],
-        progress: yield* SubscriptionRef.make({ count: 0, done: false }),
-      };
-      googlePieces.set(key, entry);
-      while (googlePieces.size > GOOGLE_PIECE_CACHE_SIZE)
-        googlePieces.delete(googlePieces.keys().next().value!);
-      // Detached from whoever asked first, so a stopped reading or a finished prewarm request
-      // leaves the piece to finish for the next one; synthesizePiece bounds how long it runs.
-      yield* synthesizePiece("google", input).pipe(
-        Effect.flatMap(
-          Stream.runForEach((part) =>
-            Effect.sync(() => entry.parts.push(part)).pipe(
-              Effect.andThen(
-                SubscriptionRef.update(entry.progress, (progress) => ({
-                  ...progress,
-                  count: entry.parts.length,
-                })),
-              ),
-            ),
-          ),
-        ),
-        Effect.onExit((exit) =>
-          Effect.suspend(() => {
-            if (Exit.isFailure(exit)) {
-              // Failures are never kept: the next reading asks again.
-              if (googlePieces.get(key) === entry) googlePieces.delete(key);
-              const failure = Option.getOrElse(
-                Cause.findErrorOption(exit.cause),
-                () => new SpeechSynthesisError({ provider: "google", reason: "unavailable" }),
-              );
-              entry.failure = failure;
-              if (isSynthesisError(failure) && failure.reason === "rate-limit") {
-                return Clock.currentTimeMillis.pipe(
-                  Effect.flatMap((failedAt) =>
-                    Effect.sync(() => {
-                      googlePrewarmBlockedUntil = failedAt + GOOGLE_PREWARM_RATE_LIMIT_COOLDOWN_MS;
-                    }),
-                  ),
-                  Effect.andThen(
-                    SubscriptionRef.update(entry.progress, (progress) => ({
-                      ...progress,
-                      done: true,
-                    })),
-                  ),
-                );
-              }
-            }
-            return SubscriptionRef.update(entry.progress, (progress) => ({
-              ...progress,
-              done: true,
-            }));
-          }),
-        ),
-        Effect.ignore,
-        Effect.forkDetach,
-      );
-      return replayPiece(entry);
-    });
-    const isCached = Effect.fnUntraced(
-      function* (provider: CloudSpeechSynthesisProvider, request: SpeechSynthesisRequest) {
-        if (provider !== "google") return false;
-        const first = splitGoogleSpans(request.text)[0];
-        if (!first) return false;
-        const credential = (yield* credentials).google;
-        if (!credential) return false;
-        const now = yield* Clock.currentTimeMillis;
-        const key = googlePieceKey({
-          text: first.text,
-          model: request.model,
-          voice: request.voice,
-          speed: request.speed,
-          language: request.language,
-        });
-        const entry = googlePieces.get(key);
-        return Boolean(
-          entry &&
-          entry.expiresAt > now &&
-          sameCredential(entry.credential, credential) &&
-          !entry.failure,
-        );
-      },
-      (effect) => effect.pipe(Effect.orElseSucceed(() => false)),
-    );
-    const prewarm = Effect.fn("CloudSpeech.prewarm")(function* (
-      provider: CloudSpeechSynthesisProvider,
-      request: SpeechSynthesisRequest,
-    ) {
-      if (provider !== "google") return false;
-      const first = splitGoogleSpans(request.text)[0];
-      if (!first) return false;
-      const now = yield* Clock.currentTimeMillis;
-      if (now < googlePrewarmBlockedUntil) return false;
-      return yield* cachedGooglePiece({
-        text: first.text,
-        model: request.model,
-        voice: request.voice,
-        speed: request.speed,
-        language: request.language,
-      }).pipe(
-        Effect.flatMap(Stream.runDrain),
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      );
-    });
+    const gemini = makeGeminiPieces({ credentials, synthesizePiece });
     // Pieces play back to back as one stream; each is requested once the last one ends. A piece's
     // words move to its place in the request text and to where its audio starts.
     const stream = (provider: CloudSpeechSynthesisProvider, request: SpeechSynthesisRequest) =>
       Stream.suspend(() => {
         let elapsed = 0;
-        const spans =
-          provider === "google"
-            ? splitGoogleSpans(request.text)
-            : splitReadAloudSpans(request.text, CLOUD_SYNTHESIS_TEXT_LIMIT);
-        return Stream.fromIterable(spans.map((span, index) => ({ span, index }))).pipe(
+        return Stream.fromIterable(
+          synthesisSpans(provider, request.text, CLOUD_SYNTHESIS_TEXT_LIMIT),
+        ).pipe(
           // Some providers return audio only once a whole piece is spoken, so the next piece is
-          // requested while this one plays. Gemini's first piece may already be cached.
+          // requested while this one plays.
           Stream.mapEffect(
-            ({ span, index }) =>
-              (provider === "google" && index === 0
-                ? cachedGooglePiece({ ...request, text: span.text })
-                : synthesizePiece(provider, { ...request, text: span.text })
-              ).pipe(Effect.map((parts) => ({ span, parts }))),
+            (span) =>
+              gemini
+                .requestPiece(provider, request, span)
+                .pipe(Effect.map((parts) => ({ span, parts }))),
             { concurrency: 2 },
           ),
           Stream.flatMap(({ span, parts }) =>
             Stream.suspend(() => {
               const offset = elapsed;
               const duration = mp3Duration();
-              let sawPcm = false;
               return parts.pipe(
                 Stream.map((part): SpeechSynthesisPart => {
                   if (part instanceof Uint8Array) {
@@ -1268,8 +791,7 @@ export const layer = Layer.effect(
                     return part;
                   }
                   if ("alignFlush" in part) return part;
-                  if ("pcm" in part) {
-                    sawPcm = true;
+                  if ("pcm" in part)
                     return {
                       ...part,
                       startSeconds: part.startSeconds + offset,
@@ -1278,7 +800,6 @@ export const layer = Layer.effect(
                         end: part.span.end + span.start,
                       },
                     };
-                  }
                   return {
                     words: part.words.map((word) => ({
                       start: word.start + span.start,
@@ -1292,14 +813,6 @@ export const layer = Layer.effect(
                   Effect.sync(() => {
                     elapsed = offset + duration.seconds;
                   }),
-                ),
-                // Trigger forced alignment immediately when this piece's PCM ends instead of waiting for the next piece.
-                Stream.concat(
-                  Stream.suspend(() =>
-                    sawPcm
-                      ? Stream.succeed<SpeechSynthesisPart>({ alignFlush: true })
-                      : Stream.empty,
-                  ),
                 ),
               );
             }),
@@ -1421,6 +934,7 @@ export const layer = Layer.effect(
           ),
         ),
     );
+    const { isCached, prewarm } = gemini;
     return CloudSpeech.of({
       configured,
       models,
