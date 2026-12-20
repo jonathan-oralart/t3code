@@ -12,11 +12,12 @@ export interface ComposerChipOpening {
   readonly original: string;
 }
 
-const listeners = new Map<string, (opening: ComposerChipOpening) => void>();
+// Several editors can show one draft (linked threads stay mounted); the newest one takes requests.
+const listeners = new Map<string, Array<(opening: ComposerChipOpening) => void>>();
 
 /** Opens the quote sheet for a chip just inserted into a draft. False when no editor shows it. */
 export function requestComposerCitationSheet(draftKey: string, opening: ComposerChipOpening) {
-  const listener = listeners.get(draftKey);
+  const listener = listeners.get(draftKey)?.at(-1);
   listener?.(opening);
   return listener !== undefined;
 }
@@ -42,24 +43,22 @@ export function openCitedQuoteSheet(
 }
 
 /** Returns whether an opened chip came from a cite request, so its sheet focuses the comment. */
-export function useComposerCitationSheetRequests(
+export function useComposerCitationSheetRequests<Opened extends object>(
   draftKey: string | null | undefined,
-  open: (opening: ComposerChipOpening) => void,
+  open: (opening: ComposerChipOpening) => Opened,
 ) {
-  const [requested, setRequested] = useState<ComposerChipOpening | null>(null);
+  const [requested, setRequested] = useState<Opened | null>(null);
   const openLatest = useStableCallback(open);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this editor as the target for cite requests sent from the thread feed
   useEffect(() => {
     if (!draftKey) return;
-    const listener = (opening: ComposerChipOpening) => {
-      setRequested(opening);
-      openLatest(opening);
-    };
-    listeners.set(draftKey, listener);
+    const listener = (opening: ComposerChipOpening) => setRequested(openLatest(opening));
+    listeners.set(draftKey, [...(listeners.get(draftKey) ?? []), listener]);
     return () => {
-      if (listeners.get(draftKey) === listener) listeners.delete(draftKey);
+      const rest = (listeners.get(draftKey) ?? []).filter((entry) => entry !== listener);
+      if (rest.length > 0) listeners.set(draftKey, rest);
+      else listeners.delete(draftKey);
     };
   }, [draftKey, openLatest]);
-  return (opened: { source: string; start: number } | null) =>
-    opened !== null && requested?.source === opened.source && requested.start === opened.start;
+  return (opened: Opened | null) => opened !== null && opened === requested;
 }

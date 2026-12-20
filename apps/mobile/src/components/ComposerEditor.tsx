@@ -111,9 +111,11 @@ export function ComposerEditor({
     generation: number;
   } | null>(null);
   const selected = opened && opened.generation === readResetGeneration() ? opened : null;
-  const isCiteRequest = useComposerCitationSheetRequests(draftKey, (opening) =>
-    setOpened({ ...opening, generation: readResetGeneration() }),
-  );
+  const isCiteRequest = useComposerCitationSheetRequests(draftKey, (opening) => {
+    const next = { ...opening, generation: readResetGeneration() };
+    setOpened(next);
+    return next;
+  });
   const linkedEnvironments = useLinkedEnvironments(environmentId ?? null);
   const models = useModelMentions(environmentId ?? draft.project?.environmentId, props.value);
   const contextImports = useAtomValue(composerContextImportsAtom);
