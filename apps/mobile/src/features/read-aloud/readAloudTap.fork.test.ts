@@ -43,19 +43,23 @@ it("reads from a selection that spans a link pill", () => {
   ).toBe(markdown.indexOf("place"));
 });
 
-it("reads from a tap in a table, which iOS reports as its rows with tabs between cells", () => {
-  const source =
-    "About it.\n\n| State | Lines |\n| --- | --- |\n| Built | about 5 |\n| Left | about 9 |";
-  const table = "State\tLines\nBuilt\tabout 5\nLeft\tabout 9\n";
-  const text = `About it.\n${table}`;
-  const view = {
-    text,
-    blocks: [
-      { start: 0, end: 9, kind: "text" as const },
-      { start: 10, end: text.length, kind: "table" as const },
-    ],
-  };
+it("reads from a tap in the second of two equal tables, which reports the whole reply", () => {
+  const table = "| State | Lines |\n| --- | --- |\n| Built | about 5 |";
+  const source = `${table}\n\nThen again.\n\n${table}\n\n[plan](plan.md) done.`;
+  const rows = "State\tLines\nBuilt\tabout 5\n";
+  const parts = [rows, "Then again.", rows, "\uFFFC done."];
+  const text = parts.join("\n");
+  let at = 0;
+  const blocks = parts.map((part, index) => {
+    const block = {
+      start: at,
+      end: at + part.length,
+      kind: index % 2 ? ("text" as const) : ("table" as const),
+    };
+    at = block.end + 1;
+    return block;
+  });
   expect(
-    readAloudTapSource(source, view, { text: table, index: table.lastIndexOf("about") + 2 }),
+    readAloudTapSource(source, { text, blocks }, { text, index: text.lastIndexOf("about") + 2 }),
   ).toEqual({ from: source.lastIndexOf("about"), word: true });
 });

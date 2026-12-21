@@ -28,8 +28,9 @@ static void (*originalHandleTap)(id, SEL, UITapGestureRecognizer *);
 static BOOL (*originalHasPressableItem)(id, SEL, CGPoint, BOOL);
 
 /// Where `range` of `linked`, a cell's text with its links as `[label](url)`, is in the same text with
-/// only their labels. A link's marks and address stand for its label.
-static NSRange T3PlainRange(NSString *linked, NSString *plain, NSRange range)
+/// only their labels. A link's marks and address stand for its label. `sources` gets the place in
+/// `linked` of each character of `plain`, or nothing when the two do not match.
+static NSRange T3PlainRange(NSString *linked, NSString *plain, NSRange range, NSMutableArray<NSNumber *> *sources)
 {
   static NSRegularExpression *links;
   static dispatch_once_t once;
@@ -57,6 +58,7 @@ static NSRange T3PlainRange(NSString *linked, NSString *plain, NSRange range)
         end = MAX(end, labels.length + 1);
       }
       [labels appendString:[linked substringWithRange:NSMakeRange(at, 1)]];
+      [sources addObject:@(at)];
     }
     if (link && !covered && NSIntersectionRange(whole, range).length > 0) {
       start = MIN(start, before);
@@ -72,7 +74,11 @@ static NSRange T3PlainRange(NSString *linked, NSString *plain, NSRange range)
   }
   NSRange rest = NSMakeRange(at, linked.length - at);
   append(rest, rest);
-  if (![labels isEqualToString:plain] || start == NSNotFound) {
+  if (![labels isEqualToString:plain]) {
+    [sources removeAllObjects];
+    return NSMakeRange(0, plain.length);
+  }
+  if (start == NSNotFound) {
     return NSMakeRange(0, plain.length);
   }
   return NSMakeRange(start, end - start);
@@ -173,23 +179,23 @@ static NSTextStorage *T3LaidOut(NSAttributedString *text, CGFloat width)
 /// `drawnIndex` of `text`.
 static NSUInteger T3PlainIndex(NSString *plain, NSString *linked, NSAttributedString *text, NSUInteger drawnIndex)
 {
-  if (linked == nil && [plain isEqualToString:text.string]) {
-    return drawnIndex;
-  }
-  NSUInteger length = (linked ?: plain).length;
-  NSUInteger nearest = length;
-  for (NSUInteger index = 0; index < length; index++) {
-    NSRange one = NSMakeRange(index, 1);
-    NSRange drawn = T3DrawnRange(plain, text, linked ? T3PlainRange(linked, plain, one) : one);
-    if (NSEqualRanges(drawn, NSMakeRange(drawnIndex, 1))) {
-      return index;
-    }
-    // A link's marks stand for its whole label, so a later character may match more closely.
-    if (nearest == length && drawn.length > 0 && NSMaxRange(drawn) > drawnIndex) {
-      nearest = index;
+  // The first character whose lead-in reaches past the one drawn there.
+  NSUInteger index = 0;
+  NSUInteger end = plain.length;
+  while (index < end) {
+    NSUInteger middle = (index + end) / 2;
+    if (NSMaxRange(T3DrawnRange(plain, text, NSMakeRange(0, middle + 1))) > drawnIndex) {
+      end = middle;
+    } else {
+      index = middle + 1;
     }
   }
-  return nearest;
+  if (linked == nil) {
+    return index;
+  }
+  NSMutableArray<NSNumber *> *sources = [NSMutableArray arrayWithCapacity:plain.length];
+  T3PlainRange(linked, plain, NSMakeRange(0, 0), sources);
+  return index < sources.count ? sources[index].unsignedIntegerValue : 0;
 }
 
 /// The box of each line `range` covers when `text` is drawn in `rect`.
@@ -365,7 +371,7 @@ static NSArray<NSValue *> *T3LineBoxes(NSAttributedString *text, NSRange range, 
       NSAttributedString *text = texts[column];
       if (part.length > 0 && text.length > 0) {
         NSRange local = NSMakeRange(part.location - at, part.length);
-        NSRange drawn = T3DrawnRange(plain, text, linked ? T3PlainRange(linked, plain, local) : local);
+        NSRange drawn = T3DrawnRange(plain, text, linked ? T3PlainRange(linked, plain, local, nil) : local);
         CGFloat shift = (width - laidOut[column].doubleValue) * T3TextAnchor(text);
         T3TableHighlightCell *cell = [[T3TableHighlightCell alloc] init];
         cell.highlight = highlight;
@@ -594,10 +600,19 @@ static void T3HandleTap(UIView<T3TableGrid> *self, SEL _cmd, UITapGestureRecogni
   originalHandleTap(self, _cmd, tap);
   UIView *table = plain ? T3TableOfGrid(self) : nil;
   NSUInteger index = table ? T3TextIndexAtPoint(table, self, point) : NSNotFound;
-  if (index != NSNotFound) {
-    [[T3TableHighlighter highlighterForGrid:self] resumeFollowing];
-    [host emitTextPress:(NSInteger)index text:[table valueForKey:@"renderedText"]];
+  if (index == NSNotFound) {
+    return;
   }
+  // The table's text alone would not tell two equal tables apart, so this reports the whole reply's.
+  id coordinator = [host valueForKey:@"_highlightCoordinator"];
+  NSUInteger block = [[coordinator valueForKey:@"_blockViews"] indexOfObjectIdenticalTo:table];
+  NSArray *blocks = [coordinator valueForKey:@"renderedBlocks"];
+  if (coordinator == nil || block >= blocks.count) {
+    return;
+  }
+  [[T3TableHighlighter highlighterForGrid:self] resumeFollowing];
+  [host emitTextPress:[[blocks[block] valueForKey:@"start"] integerValue] + (NSInteger)index
+                 text:[coordinator valueForKey:@"renderedText"]];
 }
 
 // While taps on text are reported, a view around the Markdown must not take them as its own press.
@@ -606,8 +621,9 @@ static BOOL T3HasPressableItem(UIView *self, SEL _cmd, CGPoint point, BOOL inclu
   if (originalHasPressableItem(self, _cmd, point, includeImages)) {
     return YES;
   }
-  UIView *grid = [self valueForKey:@"_gridContainer"];
-  return T3TapHost(self) != nil && [grid pointInside:[self convertPoint:point toView:grid] withEvent:nil];
+  UIView<T3TableGrid> *grid = [self valueForKey:@"_gridContainer"];
+  CGPoint gridPoint = [self convertPoint:point toView:grid];
+  return T3TapHost(self) != nil && [grid pointInside:gridPoint withEvent:nil] && [grid itemAtPoint:gridPoint] == nil;
 }
 
 // The grid calls this after each change to its rows, column widths or cell images.
@@ -641,10 +657,14 @@ static BOOL T3HasGetters(Class owner, NSArray<NSString *> *names)
 static void T3InstallTaps(Class table, Class grid)
 {
   Class host = NSClassFromString(@"EnrichedMarkdown");
+  Class coordinator = NSClassFromString(@"ENRMHighlightCoordinator");
   SEL tap = NSSelectorFromString(@"handleTap:");
   SEL pressable = NSSelectorFromString(@"hasPressableItemAtPoint:includeImages:");
-  if (!T3HasIvars(host, @[ @"_enableTextPress" ]) || !T3HasGetters(host, @[ @"emitTextPress:text:" ]) ||
-      !T3HasGetters(table, @[ NSStringFromSelector(pressable), @"renderedText" ]) ||
+  if (!T3HasIvars(host, @[ @"_enableTextPress", @"_highlightCoordinator" ]) || !T3HasGetters(host, @[ @"emitTextPress:text:" ]) ||
+      !T3HasGetters(table, @[ NSStringFromSelector(pressable) ]) ||
+      !T3HasIvars(coordinator, @[ @"_blockViews" ]) ||
+      !T3HasGetters(coordinator, @[ @"renderedText", @"renderedBlocks" ]) ||
+      !T3HasGetters(NSClassFromString(@"ENRMRenderedTextBlock"), @[ @"start" ]) ||
       !T3HasGetters(grid, @[ NSStringFromSelector(tap), @"itemAtPoint:", @"hasHiddenSpoilerAtPoint:" ])) {
     NSLog(@"[T3ReadAloudTables] react-native-enriched-markdown changed; taps in tables are not reported.");
     return;
