@@ -491,7 +491,7 @@ describe("source file scroll", () => {
     ).join("\n");
     // A file outside the workspace is read-only, which CodeView renders.
     const hostFile = (reveal: { line: number; requestId: number } | null) => {
-      const relativePath = "/outside/notes.txt";
+      const relativePath = "/outside/notes.log";
       state.file = { relativePath, contents, byteLength: contents.length, truncated: false };
       return (
         <div style={{ height: 400, width: 500, display: "flex", flexDirection: "column" }}>
@@ -1329,4 +1329,29 @@ describe("source file highlight quoting", () => {
       expect(document.querySelector("[data-file-selection-toolbar]")).toBeNull(),
     );
   });
+});
+
+it("renders a text file with its lines kept, and no checkbox that could write shifted offsets", async () => {
+  using _settings = setup();
+  await using screen = await render(
+    <div style={{ height: 400, width: 500, display: "flex", flexDirection: "column" }}>
+      {markdownPreview(
+        false,
+        "    Indented title\n\nFirst line\n  second line\n\n  - [ ] Task\n",
+        "notes.txt",
+      )}
+    </div>,
+  );
+  await vi.waitFor(() => expect(screen.container.textContent).toContain("second line"));
+  expect(screen.container.querySelector("pre, diffs-container")).toBeNull();
+  const lines = [...screen.container.querySelectorAll("p")].find((p) =>
+    p.textContent.includes("First line"),
+  );
+  expect(lines?.querySelectorAll("br")).toHaveLength(1);
+  const checkbox = screen.container.querySelector<HTMLElement>(
+    'input[type="checkbox"], [role="checkbox"]',
+  );
+  expect(checkbox).not.toBeNull();
+  checkbox!.click();
+  expect(state.optimistic).toBeNull();
 });

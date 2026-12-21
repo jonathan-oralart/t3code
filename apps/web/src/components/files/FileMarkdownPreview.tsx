@@ -1,3 +1,4 @@
+import { isReadAloudTextFile } from "@t3tools/client-runtime/file-read-aloud";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
@@ -32,9 +33,12 @@ export function FileMarkdownPreview(props: {
 }) {
   const imageBaseDir = fileMarkdownBaseDir(props.cwd, props.relativePath);
 
+  const plainText = isReadAloudTextFile(props.relativePath);
+
   return (
     <ChatMarkdown
-      text={maskMarkdownFrontmatter(props.text)}
+      text={plainText ? props.text : maskMarkdownFrontmatter(props.text)}
+      lineBreaks={plainText}
       cwd={props.cwd}
       imageBaseDir={imageBaseDir}
       threadRef={props.threadRef}
