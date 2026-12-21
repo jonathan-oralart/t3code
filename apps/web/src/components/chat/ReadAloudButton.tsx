@@ -80,11 +80,14 @@ export function toggleLatestThreadReadAloud(
 
 export function ReadAloudRow(props: ReadAloudButtonProps) {
   const provider = useClientSettings((value) => value.readAloud.provider);
+  return provider === "off" ? null : <EnabledReadAloudRow {...props} />;
+}
+
+function EnabledReadAloudRow(props: ReadAloudButtonProps) {
   const reading = useSyncExternalStore(
     readAloudController.subscribe,
     () => readAloudButtonAction(readAloudController.getSnapshot(), props.id) !== "read",
   );
-  if (provider === "off") return null;
   return (
     <div
       className={
