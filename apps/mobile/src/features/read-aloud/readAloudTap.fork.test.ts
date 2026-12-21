@@ -42,3 +42,24 @@ it("reads from a selection that spans a link pill", () => {
     readAloudSelectionSource(markdown, shown, { text: "place of effect.md. Two", start: from }),
   ).toBe(markdown.indexOf("place"));
 });
+
+it("reads from a tap in the second of two equal tables, which reports the whole reply", () => {
+  const table = "| State | Lines |\n| --- | --- |\n| Built | about 5 |";
+  const source = `${table}\n\nThen again.\n\n${table}\n\n[plan](plan.md) done.`;
+  const rows = "State\tLines\nBuilt\tabout 5\n";
+  const parts = [rows, "Then again.", rows, "\uFFFC done."];
+  const text = parts.join("\n");
+  let at = 0;
+  const blocks = parts.map((part, index) => {
+    const block = {
+      start: at,
+      end: at + part.length,
+      kind: index % 2 ? ("text" as const) : ("table" as const),
+    };
+    at = block.end + 1;
+    return block;
+  });
+  expect(
+    readAloudTapSource(source, { text, blocks }, { text, index: text.lastIndexOf("about") + 2 }),
+  ).toEqual({ from: source.lastIndexOf("about"), word: true });
+});

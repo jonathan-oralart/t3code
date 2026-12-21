@@ -31,6 +31,8 @@ function expands(shown: string, text: string) {
 
 /** Where the tapped `text` is in the text the view shows: a block, or whole lines of a quote. */
 function shownRange(shown: RenderedTextChangeEvent, text: string) {
+  // A tap in an iOS table reports the whole text, so two equal tables are told apart.
+  if (text === shown.text) return { start: 0, end: text.length };
   const slice = (entry: { readonly start: number; readonly end: number }) =>
     shown.text.slice(entry.start, entry.end);
   const block =
