@@ -148,11 +148,19 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             <div className="mt-1.5 flex items-center gap-2">
               <AssistantStatusBadge status="interrupted" />
               {text.trim().length > 0 ? (
-                <ReadAloudButton id={readAloudId} text={readAloudGroup?.text ?? text} />
+                <ReadAloudButton
+                  id={readAloudId}
+                  text={readAloudGroup?.text ?? text}
+                  windowsDrivePaths={ctx.windowsDrivePaths}
+                />
               ) : null}
             </div>
           ) : text.trim().length > 0 ? (
-            <ReadAloudRow id={readAloudId} text={readAloudGroup?.text ?? text} />
+            <ReadAloudRow
+              id={readAloudId}
+              text={readAloudGroup?.text ?? text}
+              windowsDrivePaths={ctx.windowsDrivePaths}
+            />
           ) : null
         ) : null}
         {row.showAssistantMeta ? (
@@ -231,7 +239,9 @@ export function SentMessageTimelineRow({
         </AssistantCitationSource>
       </ReadAloudSource>
       {/* Grouped with a final reply, that reply's button reads this text too. */}
-      {group?.groupMessageId === row.id ? <ReadAloudRow id={readAloudId} text={row.text} /> : null}
+      {group?.groupMessageId === row.id ? (
+        <ReadAloudRow id={readAloudId} text={row.text} windowsDrivePaths={ctx.windowsDrivePaths} />
+      ) : null}
     </div>
   );
 }
@@ -351,6 +361,7 @@ function AssistantMessageMeta({
         <ReadAloudButton
           id={`${ctx.routeThreadKey}:${ctx.readAloudGroups.get(message.id)?.groupMessageId ?? message.id}`}
           text={ctx.readAloudGroups.get(message.id)?.text ?? message.text}
+          windowsDrivePaths={ctx.windowsDrivePaths}
         />
       )}
       {!message.streaming && (

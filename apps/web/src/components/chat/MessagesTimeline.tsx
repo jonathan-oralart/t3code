@@ -506,6 +506,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     serverEnvironment.configValueAtom(activeThreadEnvironmentId),
     (config) => config?.environment.platform.os === "windows",
   );
+  const windowsDrivePaths = useAtomValue(
+    serverEnvironment.configValueAtom(activeThreadEnvironmentId),
+    (config) => config?.environment.capabilities.windowsDrivePaths,
+  );
   const gt = useGT();
   const canvas = use(ChatCanvasTimelineContext);
   const previewEndInset = canvas?.previewEndInset;
@@ -939,17 +943,17 @@ const ConversationTimeline = memo(function ConversationTimeline({
             const target = readableTarget(messageId);
             if (target === null) return;
             const from = readAloudSourceAt(target.id, target.localMarkdown, node, offset);
-            void (
-              from === null
-                ? readAloudController.start(target.id, target.markdown, readAloudSettings)
-                : readAloudController.start(
-                    target.id,
-                    target.markdown,
-                    readAloudSettings,
-                    from,
-                    true,
-                  )
-            ).then(() => toastReadAloudError(target.id, gt`Could not read aloud`));
+            void readAloudController
+              .start(
+                target.id,
+                target.markdown,
+                readAloudSettings,
+                from ?? undefined,
+                from !== null,
+                undefined,
+                { windowsDrivePaths },
+              )
+              .then(() => toastReadAloudError(target.id, gt`Could not read aloud`));
           },
         };
   const matchedApprovalRequestIds = new Set<string>();
@@ -1610,6 +1614,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     resolvedTheme,
     workspaceRoot,
     windowsHost,
+    windowsDrivePaths,
     skills,
     runs,
     activeThreadEnvironmentId,

@@ -78,7 +78,11 @@ export function readAloudSelectionSource(
   if (!selection.text) return null;
   // The selection is reported within its block, so the block it is in is the one holding it there.
   // Its start counts placeholders but its text has labels, so they are compared up to the first one.
-  const block = shown.blocks.find((entry) => {
+  // A block that shows exactly the selected text wins over one where a placeholder could hold it.
+  const exact = shown.blocks.find((entry) =>
+    shown.text.slice(entry.start, entry.end).startsWith(selection.text, selection.start),
+  );
+  const expanded = shown.blocks.find((entry) => {
     const start = entry.start + selection.start;
     if (start >= entry.end) return false;
     const [lead = ""] = shown.text.slice(start, entry.end).split(PLACEHOLDER, 1);
@@ -86,6 +90,7 @@ export function readAloudSelectionSource(
       ? selection.text.startsWith(lead) && start + lead.length < entry.end
       : lead.startsWith(selection.text);
   });
+  const block = exact ?? expanded;
   const at = block ? block.start + selection.start : shown.text.indexOf(selection.text);
   return at === -1 ? null : readAloudSourceAtShown(markdown, shown.text, at, options);
 }

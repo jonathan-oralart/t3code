@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useGT } from "gt-react-native";
+import type { ReadAloudSettings } from "@t3tools/contracts";
 import { Pressable } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
@@ -24,24 +25,34 @@ export function alertReadAloudError(id: string, title: string) {
   if (result.id === id && result.status === "error") Dialog.alert(title, result.error);
 }
 
-export function ReadAloudButton({
-  id,
-  text,
-  buttonSize,
-  iconSize,
-  prewarm = false,
-}: {
+type ReadAloudButtonProps = {
   id: string;
   text: string;
   buttonSize: number;
   iconSize: number;
   /** Prepares this reply's first sentence of speech ahead of a press, for the latest reply. */
   prewarm?: boolean;
-}) {
+  /** The reply's host's `windowsDrivePaths` capability. */
+  windowsDrivePaths: boolean | undefined;
+};
+
+export function ReadAloudButton(props: ReadAloudButtonProps) {
   const settings = useReadAloudSettings();
-  const state = useSyncExternalStore(
-    readAloudController.subscribe,
-    readAloudController.getSnapshot,
+  if (settings.provider === "off") return null;
+  return <EnabledReadAloudButton {...props} settings={settings} />;
+}
+
+function EnabledReadAloudButton({
+  id,
+  text,
+  buttonSize,
+  iconSize,
+  prewarm = false,
+  windowsDrivePaths,
+  settings,
+}: ReadAloudButtonProps & { settings: ReadAloudSettings }) {
+  const action = useSyncExternalStore(readAloudController.subscribe, () =>
+    readAloudButtonAction(readAloudController.getSnapshot(), id),
   );
   const prewarmStatus = useSyncExternalStore(readAloudController.subscribePrewarm, () =>
     readAloudController.getPrewarmStatus(text, settings),
@@ -53,8 +64,6 @@ export function ReadAloudButton({
     if (prewarm) void readAloudController.prewarm(text, settings);
   }, [prewarm, text, settings]);
   const gt = useGT();
-  if (settings.provider === "off") return null;
-  const action = readAloudButtonAction(state, id);
   const reading = action !== "read";
   const label =
     action === "cancel"
@@ -82,7 +91,7 @@ export function ReadAloudButton({
         opacity: !reading && prewarmStatus === "warming" ? 0.8 : 1,
       }}
       onPress={async () => {
-        await readAloudController.toggle(id, text, settings);
+        await readAloudController.toggle(id, text, settings, { windowsDrivePaths });
         alertReadAloudError(id, gt`Could not read aloud`);
       }}
     >

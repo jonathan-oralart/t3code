@@ -1132,7 +1132,13 @@ function UserTimelineRow({
             variant="ghost"
           />
         )}
-        {folded && body.text.trim() ? <ReadAloudButton id={readAloudId} text={body.text} /> : null}
+        {folded && body.text.trim() ? (
+          <ReadAloudButton
+            id={readAloudId}
+            text={body.text}
+            windowsDrivePaths={ctx.windowsDrivePaths}
+          />
+        ) : null}
       </div>
     </div>
   );
