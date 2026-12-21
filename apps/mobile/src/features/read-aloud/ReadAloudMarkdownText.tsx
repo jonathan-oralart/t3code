@@ -7,6 +7,7 @@ import type {
   RenderedTextChangeEvent,
   TextHighlight,
 } from "react-native-enriched-markdown";
+import { readAloudTableWords } from "../../native/readAloudTables";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import type { SelectableMarkdownTextProps } from "../../native/SelectableMarkdownText.types";
@@ -91,10 +92,11 @@ export function ReadAloudMarkdownText(
       : null;
   const ranges =
     localHighlight && shown ? locator(readAloud.markdown, shown, math)(localHighlight) : null;
-  // Code blocks and tables are tinted whole, so only the paragraph tint marks them.
+  // Code blocks, and tables off iOS, are tinted whole, so only the paragraph tint marks them.
   const opaque = shown?.blocks.find(
     (block) =>
       block.kind !== "text" &&
+      !(block.kind === "table" && readAloudTableWords) &&
       ranges?.word &&
       ranges.word.start < block.end &&
       ranges.word.end > block.start,
