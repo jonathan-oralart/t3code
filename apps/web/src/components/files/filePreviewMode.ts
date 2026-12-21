@@ -1,4 +1,5 @@
 import type { AssetResource, ProjectReadFileError, ScopedThreadRef } from "@t3tools/contracts";
+import { isReadAloudTextFile } from "@t3tools/client-runtime/file-read-aloud";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
 import { isHostPath, workspaceRelativeFilePath } from "@t3tools/shared/path";
 import { mSource, msg } from "gt-react";
@@ -11,7 +12,7 @@ export function resolveFilePreviewPath(path: string | null, cwd: string): string
 }
 
 export const isMarkdownPreviewFile = (path: string): boolean =>
-  /\.(?:md|mdx|markdown|mdown|mkd)$/i.test(path);
+  /\.(?:md|mdx|markdown|mdown|mkd)$/i.test(path) || isReadAloudTextFile(path);
 
 export function filePreviewReadErrorMessage(
   error: ProjectReadFileError,

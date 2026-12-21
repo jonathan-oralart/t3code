@@ -1,3 +1,4 @@
+import { isReadAloudTextFile } from "@t3tools/client-runtime/file-read-aloud";
 import type { FilesystemEntryMetadata } from "@t3tools/contracts";
 import { filePreviewDelimiter } from "@t3tools/shared/delimitedPreview";
 import {
@@ -132,7 +133,7 @@ export function isSvgImagePreviewFile(path: string): boolean {
 }
 
 export function isMarkdownPreviewFile(path: string): boolean {
-  return /\.(?:md|mdx|markdown|mdown|mkd)$/i.test(path);
+  return /\.(?:md|mdx|markdown|mdown|mkd)$/i.test(path) || isReadAloudTextFile(path);
 }
 
 export function needsWorkspaceFileContents(input: {

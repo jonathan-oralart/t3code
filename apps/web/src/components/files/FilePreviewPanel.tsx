@@ -166,7 +166,12 @@ import {
 } from "./filePreviewMode";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { changeFileSaveSession, useFileSaveSession } from "./fileSaveSessions";
-import { FileReadAloudAction, fileReadAloudId, isReadAloudTextFile } from "./FileReadAloudAction";
+import {
+  FileReadAloudAction,
+  fileReadAloudId,
+  isReadAloudTextFile,
+  spokenFileText,
+} from "./FileReadAloudAction";
 import { ReadAloudBar } from "../chat/ReadAloudBar";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import {
@@ -1675,6 +1680,7 @@ function FilePreviewPanelContent({
   );
   const breadcrumbRef = useRef<HTMLDivElement>(null);
   const isMarkdown = previewPath ? isMarkdownPreviewFile(previewPath) : false;
+  const isPlainText = previewPath !== null && isReadAloudTextFile(previewPath);
   const isMermaid = previewPath !== null && /\.(mmd|mermaid)$/i.test(previewPath);
   const [renderMermaidPreferred, setRenderMermaidPreferred] = useLocalStorage(
     "t3code.renderMermaid",
@@ -1686,7 +1692,10 @@ function FilePreviewPanelContent({
   const revealHandled =
     revealLine === null ||
     (handledReveal?.path === relativePath && handledReveal.requestId === revealRequestId);
-  const markdownRenderable = isMarkdown && (file.data?.byteLength ?? 0) <= FULL_TEXT_MAX_BYTES;
+  const markdownRenderable =
+    isMarkdown &&
+    (file.data?.byteLength ?? 0) <= FULL_TEXT_MAX_BYTES &&
+    !(isPlainText && file.data?.truncated);
   const renderMarkdown = markdownRenderable && renderMarkdownPreferred && revealHandled;
   const renderMermaid = isMermaid && renderMermaidPreferred && revealHandled;
   const renderBrowserFile = isPdf || (isHtml && renderBrowserFilePreferred && revealHandled);
@@ -2038,7 +2047,7 @@ function FilePreviewPanelContent({
             <FileReadAloudAction
               id={fileReadAloudId(environmentId, cwd, relativePath)}
               contents={copyableContents}
-              plainText={!isMarkdown}
+              plainText={isPlainText}
             />
           ) : null}
           {copyableContents !== null && previewPath !== null ? (
@@ -2311,11 +2320,18 @@ function FilePreviewPanelContent({
                 cwd={cwd}
                 relativePath={relativePath}
                 threadRef={threadRef}
-                contents={file.data.contents}
+                contents={
+                  isPlainText ? spokenFileText(file.data.contents, true) : file.data.contents
+                }
                 // A refresh re-mints embedded images too; their cached URLs keep the old bytes.
                 workspaceMutationId={withRefreshRevision(workspaceMutationId, fileRefreshRevision)}
                 readOnly={
-                  file.data.truncated || file.data.readOnly === true || isHostFile || !canWriteFiles
+                  // Dropped indents shift the offsets a checkbox would write at.
+                  isPlainText ||
+                  file.data.truncated ||
+                  file.data.readOnly === true ||
+                  isHostFile ||
+                  !canWriteFiles
                 }
                 onPendingChange={handlePendingChange}
               />

@@ -2,7 +2,7 @@ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { resolveMobileMarkdownMediaSource } from "../../lib/markdownMediaSource";
 import { getBrowseDirectoryPath } from "@t3tools/client-runtime/state/projects";
-import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
+import { isReadAloudTextFile, spokenFileText } from "@t3tools/client-runtime/file-read-aloud";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { StackActions, useNavigation } from "@react-navigation/native";
@@ -248,10 +248,12 @@ export function FileMarkdownPreview(props: {
   const refreshControl = props.onRefresh ? (
     <RefreshControl refreshing={isPullRefreshing} onRefresh={() => void handlePullToRefresh()} />
   ) : undefined;
+  const plainText = isReadAloudTextFile(props.relativePath);
   const renderMarkdown = (markdown: string, index: number) => (
     <FileMarkdownText
       readAloud={readAloudChunks[index]}
       markdown={markdown}
+      preserveSoftBreaks={plainText}
       fileEmbedLabel={(href) =>
         markdownFileEmbedLabel(
           href,
@@ -277,7 +279,7 @@ export function FileMarkdownPreview(props: {
       <VideoPreviewModal source={expandedVideo} onRequestClose={() => setExpandedVideo(null)} />
     </>
   );
-  const markdown = maskMarkdownFrontmatter(props.markdown);
+  const markdown = spokenFileText(props.markdown, plainText);
 
   // Only chunks near the viewport mount, so only they pay for the JS rewrites and native parse.
   const { chunks, definitions } = splitMarkdown(markdown);

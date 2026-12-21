@@ -12,6 +12,7 @@ export {
   fileReadAloudId,
   isFileReadAloudId,
   isReadAloudTextFile,
+  spokenFileText,
 } from "@t3tools/client-runtime/file-read-aloud";
 
 /** Reads a Markdown or text file aloud through the same player as replies. */
