@@ -15,16 +15,70 @@ static CGRect (*originalHostRect)(id, SEL, id<T3TextHighlight>, UIView *, UIView
 static void (*originalApply)(id, SEL, NSArray<id<T3TextHighlight>> *, UIView *);
 static void (*originalSetNeedsDisplay)(id, SEL);
 
+/// Where `range` of `linked`, a cell's text with its links as `[label](url)`, is in the same text with
+/// only their labels. A link's marks and address stand for its label.
+static NSRange T3PlainRange(NSString *linked, NSString *plain, NSRange range)
+{
+  static NSRegularExpression *links;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    links = [NSRegularExpression
+        regularExpressionWithPattern:
+            @"\\[((?:\\\\.|[^\\\\\\[\\]])*)\\]\\((?:<(?:\\\\.|[^\\\\<>])*>|(?:\\\\.|[^\\\\()])*)\\)"
+                             options:0
+                               error:nil];
+  });
+  NSMutableString *labels = [NSMutableString string];
+  __block NSUInteger start = NSNotFound;
+  __block NSUInteger end = 0;
+  void (^append)(NSRange, NSRange) = ^(NSRange source, NSRange whole) {
+    BOOL link = !NSEqualRanges(source, whole);
+    NSUInteger before = labels.length;
+    BOOL covered = NO;
+    for (NSUInteger at = source.location; at < NSMaxRange(source); at++) {
+      if (link && [linked characterAtIndex:at] == '\\' && at + 1 < NSMaxRange(source)) {
+        at++;
+      }
+      if (NSLocationInRange(at, range)) {
+        covered = YES;
+        start = MIN(start, labels.length);
+        end = MAX(end, labels.length + 1);
+      }
+      [labels appendString:[linked substringWithRange:NSMakeRange(at, 1)]];
+    }
+    if (link && !covered && NSIntersectionRange(whole, range).length > 0) {
+      start = MIN(start, before);
+      end = MAX(end, labels.length);
+    }
+  };
+  NSUInteger at = 0;
+  for (NSTextCheckingResult *link in [links matchesInString:linked options:0 range:NSMakeRange(0, linked.length)]) {
+    NSRange between = NSMakeRange(at, link.range.location - at);
+    append(between, between);
+    append([link rangeAtIndex:1], link.range);
+    at = NSMaxRange(link.range);
+  }
+  NSRange rest = NSMakeRange(at, linked.length - at);
+  append(rest, rest);
+  if (![labels isEqualToString:plain] || start == NSNotFound) {
+    return NSMakeRange(0, plain.length);
+  }
+  return NSMakeRange(start, end - start);
+}
+
 /// Where `range` of a cell's plain text is in the text the cell draws, which has a placeholder for
 /// each link pill, icon, image and formula, and breaks the plain text leaves out.
-static NSRange T3DrawnRange(NSString *plain, NSString *drawn, NSRange range)
+static NSRange T3DrawnRange(NSString *plain, NSAttributedString *text, NSRange range)
 {
+  NSString *drawn = text.string;
   if ([plain isEqualToString:drawn]) {
     return range;
   }
-  NSRegularExpression *gaps = [NSRegularExpression regularExpressionWithPattern:@"\\uFFFC\\u2060?|[\\n\\u2028]"
-                                                                        options:0
-                                                                          error:nil];
+  static NSRegularExpression *gaps;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    gaps = [NSRegularExpression regularExpressionWithPattern:@"\\uFFFC\\u2060?|[\\n\\u2028]" options:0 error:nil];
+  });
   NSArray<NSTextCheckingResult *> *matches = [gaps matchesInString:drawn options:0 range:NSMakeRange(0, drawn.length)];
   __block NSUInteger start = NSNotFound;
   __block NSUInteger end = 0;
@@ -38,12 +92,22 @@ static NSRange T3DrawnRange(NSString *plain, NSString *drawn, NSRange range)
     BOOL last = index == matches.count;
     NSRange gap = last ? NSMakeRange(drawn.length, 0) : matches[index].range;
     NSString *part = [drawn substringWithRange:NSMakeRange(drawnAt, gap.location - drawnAt)];
+    // A pill keeps the link's text, so the text after it is looked for past that.
     NSUInteger found = plainAt;
+    if (index > 0) {
+      id attachment = [text attribute:NSAttachmentAttributeName
+                              atIndex:matches[index - 1].range.location
+                       effectiveRange:NULL];
+      SEL original = NSSelectorFromString(@"originalText");
+      NSString *label = [attachment respondsToSelector:original] ? [[attachment valueForKey:@"originalText"] string] : nil;
+      if (label.length > 0 && [[plain substringFromIndex:plainAt] hasPrefix:label]) {
+        found += label.length;
+      }
+    }
     if (part.length > 0) {
-      // The last part ends the text; the others are the next place it occurs.
       NSRange match = [plain rangeOfString:part
-                                   options:last ? NSBackwardsSearch : NSLiteralSearch
-                                     range:NSMakeRange(plainAt, plain.length - plainAt)];
+                                   options:last ? NSLiteralSearch | NSBackwardsSearch : NSLiteralSearch
+                                     range:NSMakeRange(found, plain.length - found)];
       if (match.location == NSNotFound) {
         return NSMakeRange(0, drawn.length);
       }
@@ -62,6 +126,22 @@ static NSRange T3DrawnRange(NSString *plain, NSString *drawn, NSRange range)
     drawnAt = NSMaxRange(gap);
   }
   return start == NSNotFound ? NSMakeRange(0, 0) : NSMakeRange(start, end - start);
+}
+
+/// Where text sits across its cell, as the grid places it while a column's width moves.
+static CGFloat T3TextAnchor(NSAttributedString *text)
+{
+  NSParagraphStyle *style = [text attribute:NSParagraphStyleAttributeName atIndex:0 effectiveRange:NULL];
+  switch (style.alignment) {
+    case NSTextAlignmentCenter:
+      return 0.5;
+    case NSTextAlignmentRight:
+      return 1;
+    case NSTextAlignmentLeft:
+      return 0;
+    default:
+      return style.baseWritingDirection == NSWritingDirectionRightToLeft ? 1 : 0;
+  }
 }
 
 /// The box of each line `range` covers when `text` is drawn in `rect`.
@@ -233,18 +313,21 @@ static NSArray<NSValue *> *T3LineBoxes(NSAttributedString *text, NSRange range, 
         return @[];
       }
       id data = rows[row][column];
-      NSString *plain =
-          (linksAsMarkdown ? [data valueForKey:@"linkedPlainText"] : nil) ?: [data valueForKey:@"plainText"] ?: @"";
+      NSString *plain = [data valueForKey:@"plainText"] ?: @"";
+      NSString *linked = linksAsMarkdown ? [data valueForKey:@"linkedPlainText"] : nil;
+      NSUInteger length = (linked ?: plain).length;
       CGFloat width = shown[column].doubleValue;
-      NSRange part = NSIntersectionRange(highlight.range, NSMakeRange(at, plain.length));
+      NSRange part = NSIntersectionRange(highlight.range, NSMakeRange(at, length));
       NSAttributedString *text = texts[column];
       if (part.length > 0 && text.length > 0) {
-        NSRange drawn = T3DrawnRange(plain, text.string, NSMakeRange(part.location - at, part.length));
+        NSRange local = NSMakeRange(part.location - at, part.length);
+        NSRange drawn = T3DrawnRange(plain, text, linked ? T3PlainRange(linked, plain, local) : local);
+        CGFloat shift = (width - laidOut[column].doubleValue) * T3TextAnchor(text);
         T3TableHighlightCell *cell = [[T3TableHighlightCell alloc] init];
         cell.highlight = highlight;
         cell.text = text;
         cell.cellRect = CGRectMake(x, y, width, height);
-        cell.textRect = CGRectMake(x + paddingX, y + paddingY, laidOut[column].doubleValue - paddingX * 2,
+        cell.textRect = CGRectMake(x + paddingX + shift, y + paddingY, laidOut[column].doubleValue - paddingX * 2,
                                    height - paddingY * 2);
         NSMutableArray<NSValue *> *boxes = [NSMutableArray array];
         for (NSValue *box in drawn.length > 0 ? T3LineBoxes(text, drawn, cell.textRect) : @[]) {
@@ -255,7 +338,7 @@ static NSArray<NSValue *> *T3LineBoxes(NSAttributedString *text, NSRange range, 
           [cells addObject:cell];
         }
       }
-      at += plain.length + (column + 1 < rows[row].count ? 1 : 0);
+      at += length + (column + 1 < rows[row].count ? 1 : 0);
       x += width;
     }
     at += 1;
