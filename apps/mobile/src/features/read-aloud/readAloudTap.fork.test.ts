@@ -42,3 +42,20 @@ it("reads from a selection that spans a link pill", () => {
     readAloudSelectionSource(markdown, shown, { text: "place of effect.md. Two", start: from }),
   ).toBe(markdown.indexOf("place"));
 });
+
+it("reads from a tap in a table, which iOS reports as its rows with tabs between cells", () => {
+  const source =
+    "About it.\n\n| State | Lines |\n| --- | --- |\n| Built | about 5 |\n| Left | about 9 |";
+  const table = "State\tLines\nBuilt\tabout 5\nLeft\tabout 9\n";
+  const text = `About it.\n${table}`;
+  const view = {
+    text,
+    blocks: [
+      { start: 0, end: 9, kind: "text" as const },
+      { start: 10, end: text.length, kind: "table" as const },
+    ],
+  };
+  expect(
+    readAloudTapSource(source, view, { text: table, index: table.lastIndexOf("about") + 2 }),
+  ).toEqual({ from: source.lastIndexOf("about"), word: true });
+});

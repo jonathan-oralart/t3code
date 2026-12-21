@@ -10,10 +10,22 @@
 @property (nonatomic, readonly) CGFloat padding;
 @end
 
+@protocol T3MarkdownHost <NSObject>
+- (void)emitTextPress:(NSInteger)index text:(NSString *)text;
+@end
+
+@protocol T3TableGrid <NSObject>
+- (id)itemAtPoint:(CGPoint)point;
+- (BOOL)hasHiddenSpoilerAtPoint:(CGPoint)point;
+@end
+
 static Class tableClass;
+static Class hostClass;
 static CGRect (*originalHostRect)(id, SEL, id<T3TextHighlight>, UIView *, UIView *);
 static void (*originalApply)(id, SEL, NSArray<id<T3TextHighlight>> *, UIView *);
 static void (*originalSetNeedsDisplay)(id, SEL);
+static void (*originalHandleTap)(id, SEL, UITapGestureRecognizer *);
+static BOOL (*originalHasPressableItem)(id, SEL, CGPoint, BOOL);
 
 /// Where `range` of `linked`, a cell's text with its links as `[label](url)`, is in the same text with
 /// only their labels. A link's marks and address stand for its label.
@@ -144,16 +156,48 @@ static CGFloat T3TextAnchor(NSAttributedString *text)
   }
 }
 
-/// The box of each line `range` covers when `text` is drawn in `rect`.
-static NSArray<NSValue *> *T3LineBoxes(NSAttributedString *text, NSRange range, CGRect rect)
+/// `text` laid out as the grid draws it. The storage owns its layout manager and container.
+static NSTextStorage *T3LaidOut(NSAttributedString *text, CGFloat width)
 {
   NSTextStorage *storage = [[NSTextStorage alloc] initWithAttributedString:text];
   NSLayoutManager *layout = [[NSLayoutManager alloc] init];
-  NSTextContainer *container = [[NSTextContainer alloc] initWithSize:CGSizeMake(rect.size.width, CGFLOAT_MAX)];
+  NSTextContainer *container = [[NSTextContainer alloc] initWithSize:CGSizeMake(width, CGFLOAT_MAX)];
   container.lineFragmentPadding = 0;
   [layout addTextContainer:container];
   [storage addLayoutManager:layout];
   [layout ensureLayoutForTextContainer:container];
+  return storage;
+}
+
+/// The character of a cell's plain text, or of `linked` when it has one, drawn at or next after
+/// `drawnIndex` of `text`.
+static NSUInteger T3PlainIndex(NSString *plain, NSString *linked, NSAttributedString *text, NSUInteger drawnIndex)
+{
+  if (linked == nil && [plain isEqualToString:text.string]) {
+    return drawnIndex;
+  }
+  NSUInteger length = (linked ?: plain).length;
+  NSUInteger nearest = length;
+  for (NSUInteger index = 0; index < length; index++) {
+    NSRange one = NSMakeRange(index, 1);
+    NSRange drawn = T3DrawnRange(plain, text, linked ? T3PlainRange(linked, plain, one) : one);
+    if (NSEqualRanges(drawn, NSMakeRange(drawnIndex, 1))) {
+      return index;
+    }
+    // A link's marks stand for its whole label, so a later character may match more closely.
+    if (nearest == length && drawn.length > 0 && NSMaxRange(drawn) > drawnIndex) {
+      nearest = index;
+    }
+  }
+  return nearest;
+}
+
+/// The box of each line `range` covers when `text` is drawn in `rect`.
+static NSArray<NSValue *> *T3LineBoxes(NSAttributedString *text, NSRange range, CGRect rect)
+{
+  NSTextStorage *storage = T3LaidOut(text, rect.size.width);
+  NSLayoutManager *layout = storage.layoutManagers.firstObject;
+  NSTextContainer *container = layout.textContainers.firstObject;
   NSRange glyphs = [layout glyphRangeForCharacterRange:range actualCharacterRange:NULL];
   NSMutableArray<NSValue *> *boxes = [NSMutableArray array];
   [layout enumerateLineFragmentsForGlyphRange:glyphs
@@ -431,6 +475,12 @@ static NSArray<NSValue *> *T3LineBoxes(NSAttributedString *text, NSRange range, 
   [scroll setContentOffset:CGPointMake(x, scroll.contentOffset.y) animated:!UIAccessibilityIsReduceMotionEnabled()];
 }
 
+/// The reader chose a place in the table, so it follows the reading again.
+- (void)resumeFollowing
+{
+  _moved = NO;
+}
+
 - (void)handlePan:(UIPanGestureRecognizer *)pan
 {
   if (pan.state == UIGestureRecognizerStateBegan && _highlights.count > 0) {
@@ -461,6 +511,105 @@ static CGRect T3HostRect(id self, SEL _cmd, id<T3TextHighlight> highlight, UIVie
   return originalHostRect(self, _cmd, highlight, block, host);
 }
 
+/// The Markdown view that shows `view`, if it reports taps on its text now.
+static UIView<T3MarkdownHost> *T3TapHost(UIView *view)
+{
+  for (UIView *host = view.superview; host != nil; host = host.superview) {
+    if ([host isKindOfClass:hostClass]) {
+      return [[host valueForKey:@"_enableTextPress"] boolValue] ? (UIView<T3MarkdownHost> *)host : nil;
+    }
+  }
+  return nil;
+}
+
+static UIView *T3TableOfGrid(UIView *grid)
+{
+  UIView *view = grid;
+  while (view != nil && ![view isKindOfClass:tableClass]) {
+    view = view.superview;
+  }
+  return view;
+}
+
+/// Where a tap at `point` of the grid falls in the table's rendered text, or NSNotFound outside its
+/// cells. A tap beside a cell's text takes the nearest character.
+static NSUInteger T3TextIndexAtPoint(UIView *table, UIView *grid, CGPoint point)
+{
+  NSArray<NSArray *> *rows = [table valueForKey:@"_rows"];
+  NSArray *drawnRows = [grid valueForKey:@"_tableRows"];
+  NSArray<NSNumber *> *widths = [grid valueForKey:@"_columnWidths"];
+  NSArray<NSNumber *> *heights = [grid valueForKey:@"_rowHeights"];
+  CGFloat paddingX = [[grid valueForKey:@"_horizontalCellPadding"] doubleValue];
+  CGFloat paddingY = [[grid valueForKey:@"_verticalCellPadding"] doubleValue];
+  BOOL linksAsMarkdown = [[table valueForKeyPath:@"config.copyLinksAsMarkdown"] boolValue];
+  if (drawnRows.count != rows.count || heights.count != rows.count) {
+    return NSNotFound;
+  }
+  NSUInteger at = 0;
+  CGFloat y = 0;
+  for (NSUInteger row = 0; row < rows.count; row++) {
+    CGFloat height = heights[row].doubleValue;
+    BOOL inRow = point.y >= y && point.y < y + height;
+    NSArray<NSAttributedString *> *texts = [drawnRows[row] valueForKey:@"cellTexts"];
+    CGFloat x = 0;
+    for (NSUInteger column = 0; column < rows[row].count; column++) {
+      if (column >= texts.count || column >= widths.count) {
+        return NSNotFound;
+      }
+      id data = rows[row][column];
+      NSString *plain = [data valueForKey:@"plainText"] ?: @"";
+      NSString *linked = linksAsMarkdown ? [data valueForKey:@"linkedPlainText"] : nil;
+      CGFloat width = widths[column].doubleValue;
+      if (inRow && point.x >= x && point.x < x + width) {
+        NSAttributedString *text = texts[column];
+        if (text.length == 0) {
+          return at;
+        }
+        NSTextStorage *storage = T3LaidOut(text, width - paddingX * 2);
+        NSLayoutManager *layout = storage.layoutManagers.firstObject;
+        NSUInteger glyph = [layout glyphIndexForPoint:CGPointMake(point.x - x - paddingX, point.y - y - paddingY)
+                                      inTextContainer:layout.textContainers.firstObject];
+        NSUInteger drawn = MIN([layout characterIndexForGlyphAtIndex:glyph], text.length - 1);
+        return at + T3PlainIndex(plain, linked, text, drawn);
+      }
+      at += (linked ?: plain).length + (column + 1 < rows[row].count ? 1 : 0);
+      x += width;
+    }
+    if (inRow) {
+      return NSNotFound;
+    }
+    at += 1;
+    y += height;
+  }
+  return NSNotFound;
+}
+
+// Reports a tap on plain cell text as the library does for a paragraph. Links, images and spoilers
+// keep their own.
+static void T3HandleTap(UIView<T3TableGrid> *self, SEL _cmd, UITapGestureRecognizer *tap)
+{
+  CGPoint point = [tap locationInView:self];
+  UIView<T3MarkdownHost> *host = tap.state == UIGestureRecognizerStateEnded ? T3TapHost(self) : nil;
+  BOOL plain = host != nil && ![self hasHiddenSpoilerAtPoint:point] && [self itemAtPoint:point] == nil;
+  originalHandleTap(self, _cmd, tap);
+  UIView *table = plain ? T3TableOfGrid(self) : nil;
+  NSUInteger index = table ? T3TextIndexAtPoint(table, self, point) : NSNotFound;
+  if (index != NSNotFound) {
+    [[T3TableHighlighter highlighterForGrid:self] resumeFollowing];
+    [host emitTextPress:(NSInteger)index text:[table valueForKey:@"renderedText"]];
+  }
+}
+
+// While taps on text are reported, a view around the Markdown must not take them as its own press.
+static BOOL T3HasPressableItem(UIView *self, SEL _cmd, CGPoint point, BOOL includeImages)
+{
+  if (originalHasPressableItem(self, _cmd, point, includeImages)) {
+    return YES;
+  }
+  UIView *grid = [self valueForKey:@"_gridContainer"];
+  return T3TapHost(self) != nil && [grid pointInside:[self convertPoint:point toView:grid] withEvent:nil];
+}
+
 // The grid calls this after each change to its rows, column widths or cell images.
 static void T3GridSetNeedsDisplay(UIView *self, SEL _cmd)
 {
@@ -486,6 +635,25 @@ static BOOL T3HasGetters(Class owner, NSArray<NSString *> *names)
     }
   }
   return owner != Nil;
+}
+
+/// Taps are apart from the highlights, which still work if the library changes how it handles them.
+static void T3InstallTaps(Class table, Class grid)
+{
+  Class host = NSClassFromString(@"EnrichedMarkdown");
+  SEL tap = NSSelectorFromString(@"handleTap:");
+  SEL pressable = NSSelectorFromString(@"hasPressableItemAtPoint:includeImages:");
+  if (!T3HasIvars(host, @[ @"_enableTextPress" ]) || !T3HasGetters(host, @[ @"emitTextPress:text:" ]) ||
+      !T3HasGetters(table, @[ NSStringFromSelector(pressable), @"renderedText" ]) ||
+      !T3HasGetters(grid, @[ NSStringFromSelector(tap), @"itemAtPoint:", @"hasHiddenSpoilerAtPoint:" ])) {
+    NSLog(@"[T3ReadAloudTables] react-native-enriched-markdown changed; taps in tables are not reported.");
+    return;
+  }
+  hostClass = host;
+  originalHandleTap = (void *)class_getMethodImplementation(grid, tap);
+  originalHasPressableItem = (void *)class_getMethodImplementation(table, pressable);
+  method_setImplementation(class_getInstanceMethod(grid, tap), (IMP)T3HandleTap);
+  method_setImplementation(class_getInstanceMethod(table, pressable), (IMP)T3HasPressableItem);
 }
 
 BOOL T3InstallReadAloudTables(void)
@@ -518,6 +686,7 @@ BOOL T3InstallReadAloudTables(void)
     method_setImplementation(class_getInstanceMethod(coordinator, apply), (IMP)T3Apply);
     method_setImplementation(class_getInstanceMethod(coordinator, hostRect), (IMP)T3HostRect);
     class_replaceMethod(grid, @selector(setNeedsDisplay), (IMP)T3GridSetNeedsDisplay, "v@:");
+    T3InstallTaps(table, grid);
     installed = YES;
   });
   return installed;
