@@ -92,14 +92,14 @@ static NSRange T3DrawnRange(NSString *plain, NSAttributedString *text, NSRange r
     BOOL last = index == matches.count;
     NSRange gap = last ? NSMakeRange(drawn.length, 0) : matches[index].range;
     NSString *part = [drawn substringWithRange:NSMakeRange(drawnAt, gap.location - drawnAt)];
-    // A pill keeps the link's text, so the text after it is looked for past that.
+    // A pill keeps its link's text and a formula its TeX, so the text after it is looked for past that.
     NSUInteger found = plainAt;
     if (index > 0) {
-      id attachment = [text attribute:NSAttachmentAttributeName
-                              atIndex:matches[index - 1].range.location
-                       effectiveRange:NULL];
+      NSDictionary *attributes = [text attributesAtIndex:matches[index - 1].range.location effectiveRange:NULL];
+      id attachment = attributes[NSAttachmentAttributeName];
       SEL original = NSSelectorFromString(@"originalText");
-      NSString *label = [attachment respondsToSelector:original] ? [[attachment valueForKey:@"originalText"] string] : nil;
+      NSString *label = [attachment respondsToSelector:original] ? [[attachment valueForKey:@"originalText"] string]
+                                                                  : attributes[@"mathLatex"];
       if (label.length > 0 && [[plain substringFromIndex:plainAt] hasPrefix:label]) {
         found += label.length;
       }
