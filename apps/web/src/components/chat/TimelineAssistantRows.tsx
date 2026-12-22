@@ -151,6 +151,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
                 <ReadAloudButton
                   id={readAloudId}
                   text={readAloudGroup?.text ?? text}
+                  environmentId={ctx.activeThreadEnvironmentId}
                   windowsDrivePaths={ctx.windowsDrivePaths}
                 />
               ) : null}
@@ -159,6 +160,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             <ReadAloudRow
               id={readAloudId}
               text={readAloudGroup?.text ?? text}
+              environmentId={ctx.activeThreadEnvironmentId}
               windowsDrivePaths={ctx.windowsDrivePaths}
             />
           ) : null
@@ -240,7 +242,12 @@ export function SentMessageTimelineRow({
       </ReadAloudSource>
       {/* Grouped with a final reply, that reply's button reads this text too. */}
       {group?.groupMessageId === row.id ? (
-        <ReadAloudRow id={readAloudId} text={row.text} windowsDrivePaths={ctx.windowsDrivePaths} />
+        <ReadAloudRow
+          id={readAloudId}
+          text={row.text}
+          environmentId={ctx.activeThreadEnvironmentId}
+          windowsDrivePaths={ctx.windowsDrivePaths}
+        />
       ) : null}
     </div>
   );
@@ -361,6 +368,7 @@ function AssistantMessageMeta({
         <ReadAloudButton
           id={`${ctx.routeThreadKey}:${ctx.readAloudGroups.get(message.id)?.groupMessageId ?? message.id}`}
           text={ctx.readAloudGroups.get(message.id)?.text ?? message.text}
+          environmentId={ctx.activeThreadEnvironmentId}
           windowsDrivePaths={ctx.windowsDrivePaths}
         />
       )}

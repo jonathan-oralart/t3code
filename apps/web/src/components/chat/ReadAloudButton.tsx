@@ -1,4 +1,5 @@
 import type {
+  EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
   ReadAloudSettings,
   ScopedThreadRef,
@@ -16,6 +17,7 @@ import { readAloudController, warmReadAloud } from "../../speech/readAloud";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { toastManager } from "../ui/toast";
+import { threadLinkOrigins } from "./MarkdownThreadLink";
 
 /** Shows `title` and the error when reading message `id` failed. */
 export function toastReadAloudError(id: string, title: string) {
@@ -27,6 +29,7 @@ export function toastReadAloudError(id: string, title: string) {
 type ReadAloudButtonProps = {
   id: string;
   text: string;
+  environmentId: EnvironmentId;
   /** The reply's host's `windowsDrivePaths` capability. */
   windowsDrivePaths: boolean | undefined;
 };
@@ -71,7 +74,10 @@ export function toggleLatestThreadReadAloud(
       : appAtomRegistry.get(serverEnvironment.configValueAtom(threadRef.environmentId))?.environment
           .capabilities.windowsDrivePaths;
   void readAloudController
-    .toggle(id, latest.text, settings, { windowsDrivePaths })
+    .toggle(id, latest.text, settings, {
+      windowsDrivePaths,
+      ...(threadRef === null ? {} : { appOrigins: threadLinkOrigins(threadRef.environmentId) }),
+    })
     .then(async () => {
       toastReadAloudError(id, (await getMessages())(msg("Could not read aloud")));
     });
@@ -111,6 +117,7 @@ function EnabledReadAloudButton({
   id,
   text,
   settings,
+  environmentId,
   windowsDrivePaths,
 }: ReadAloudButtonProps & { settings: ReadAloudSettings }) {
   const action = useSyncExternalStore(readAloudController.subscribe, () =>
@@ -158,7 +165,10 @@ function EnabledReadAloudButton({
             aria-label={label}
             aria-pressed={reading}
             onClick={async () => {
-              await readAloudController.toggle(id, text, settings, { windowsDrivePaths });
+              await readAloudController.toggle(id, text, settings, {
+                windowsDrivePaths,
+                appOrigins: threadLinkOrigins(environmentId),
+              });
               toastReadAloudError(id, gt`Could not read aloud`);
             }}
           >
