@@ -6,7 +6,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { sideChatHasStarted } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
-import { type EnvironmentId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 

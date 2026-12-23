@@ -1,5 +1,5 @@
 import { isReadAloudTextFile } from "@t3tools/client-runtime/file-read-aloud";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";

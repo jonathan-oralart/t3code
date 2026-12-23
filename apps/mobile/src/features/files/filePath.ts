@@ -1,5 +1,5 @@
 import { isReadAloudTextFile } from "@t3tools/client-runtime/file-read-aloud";
-import type { FilesystemEntryMetadata } from "@t3tools/contracts";
+import type { FilesystemEntryMetadata } from "@t3tools/contracts/filesystem";
 import { filePreviewDelimiter } from "@t3tools/shared/delimitedPreview";
 import {
   joinPath,

@@ -1,9 +1,7 @@
-import type {
-  EnvironmentId,
-  OrchestrationV2ProjectedTurnItem,
-  ReadAloudSettings,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import { useEffect, useSyncExternalStore } from "react";
 import { getMessages, msg, useGT } from "gt-react";
 import { Volume2Icon } from "lucide-react";

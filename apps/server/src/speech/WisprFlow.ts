@@ -4,7 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeHttp2 from "node:http2";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import type { SpeechTranscriptionOptions } from "@t3tools/contracts";
+import type { SpeechTranscriptionOptions } from "@t3tools/contracts/speech";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

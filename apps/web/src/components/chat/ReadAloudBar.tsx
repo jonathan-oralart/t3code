@@ -1,4 +1,4 @@
-import { READ_ALOUD_SPEEDS } from "@t3tools/contracts";
+import { READ_ALOUD_SPEEDS } from "@t3tools/contracts/readAloud";
 import type { RefObject } from "react";
 import {
   use,

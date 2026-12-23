@@ -1,5 +1,5 @@
 import { startReadAloudBackgroundPrewarm } from "@t3tools/client-runtime/read-aloud";
-import type { AtomRegistry } from "effect/reactivity";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { getClientSettings } from "../hooks/useSettings";
 import { environmentSummaries } from "../state/presentation";

@@ -1,14 +1,13 @@
 // oxlint-disable effecttsgo/node-builtin-import -- reads Google ADC credentials from disk for Vertex auth.
 import * as NodeFS from "node:fs";
 import {
-  SettingsSecretValue,
   SpeechSynthesisError,
-  type CloudSpeechCredentials,
   type CloudSpeechSynthesisProvider,
-  type ServerSettingsError,
   type SpeechSynthesisCatalog,
   type SpeechSynthesisRequest,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/readAloud";
+import type { CloudSpeechCredentials, ServerSettingsError } from "@t3tools/contracts/settings";
+import { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import { splitReadAloudSpans } from "@t3tools/shared/read-aloud";
 import * as ByteSize from "effect/ByteSize";
 import * as Cause from "effect/Cause";
@@ -20,7 +19,9 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { HttpClientRequest, type HttpClientError, type HttpClientResponse } from "effect/http";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type * as HttpClientError from "effect/http/HttpClientError";
+import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import type { SpeechSynthesisPart, SynthesisBackend } from "./CloudSpeech.ts";
 

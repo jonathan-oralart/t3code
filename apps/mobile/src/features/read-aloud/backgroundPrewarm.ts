@@ -1,7 +1,8 @@
 import { startReadAloudBackgroundPrewarm } from "@t3tools/client-runtime/read-aloud";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
-import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { environmentCatalog } from "../../connection/catalog";
 import { appAtomRegistry } from "../../state/atom-registry";
