@@ -206,7 +206,8 @@ export const SpeechSynthesisCatalog = Schema.Struct({
 });
 export type SpeechSynthesisCatalog = typeof SpeechSynthesisCatalog.Type;
 
-const speechSpeedAppliedByProvider = (catalog: SpeechSynthesisCatalog, model: string) =>
+/** Whether synthesis already honors the speed setting; otherwise players speed up playback. */
+export const speechSpeedAppliedByProvider = (catalog: SpeechSynthesisCatalog, model: string) =>
   catalog.models.find((entry) => entry.id === model)?.speedAppliedByProvider ??
   catalog.speedAppliedByProvider;
 

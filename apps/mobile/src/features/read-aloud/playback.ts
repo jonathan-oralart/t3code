@@ -217,8 +217,7 @@ export const readAloudController = createReadAloudController(
     const rate = speech.rate(settings.speed);
     // Gemini speech streams as raw PCM on iOS, which starts sooner than AVPlayer's MP3.
     const pcm = Platform.OS === "ios" && settings.provider === "google" ? pcmAudioPlayer : null;
-    // AVPlayer plays a stream of unknown length only at 1×, so iOS waits for the whole speech
-    // to play it faster or slower.
+    // AVPlayer needs a finite file to play at a rate other than 1×.
     const file =
       !pcm && Platform.OS === "ios" && rate !== 1 ? await downloadSpeech(speech.url, signal) : null;
     if (file && signal.aborted) deleteSpeech(file);
@@ -347,6 +346,15 @@ export const readAloudController = createReadAloudController(
   },
   getMessages,
   prepareReadAloudMath,
+  {
+    bufferedChunkSize: async (settings, signal) =>
+      // Gemini's PCM stream plays at any speed, so it needs no finished pieces.
+      Platform.OS === "ios" &&
+      settings.provider !== "google" &&
+      (await environmentReadAloud.usesPlayerSpeed(settings, signal))
+        ? 200
+        : undefined,
+  },
   environmentReadAloud.prewarm,
 );
 

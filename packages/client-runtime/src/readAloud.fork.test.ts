@@ -89,6 +89,7 @@ it("prewarms the exact text a Gemini reading sends first, once a while per reply
     undefined,
     // Formulas are read as words, so the prewarmed text must include them too.
     () => (tex: string) => (tex === "x^2" ? "x squared" : undefined),
+    {},
     prewarmed,
   );
   const settings = {
@@ -129,6 +130,7 @@ it("rechecks a prewarmed reply after a while and stops calling it ready once it 
       }),
       undefined,
       undefined,
+      {},
       prewarmed,
     );
     const settings = {

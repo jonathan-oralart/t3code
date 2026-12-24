@@ -379,12 +379,11 @@ const make = Effect.gen(function* () {
     pcm: Float32Array,
     options: SpeechTranscriptionOptions,
   ) {
-    const dictionary = normalizeSpeechCustomWords(options.speechCustomWords);
-    const customWords = dictionary.map(({ term }) => term);
+    const customWords = normalizeSpeechCustomWords(options.speechCustomWords).terms;
     const text = yield* WisprFlow.transcribeWithWisprFlow(pcm, options, wisprSessionPath).pipe(
       Effect.mapError((cause) => new SpeechOperationError({ operation: "transcription", cause })),
     );
-    const correct = makeSpeechTextCorrector(customWords, dictionary);
+    const correct = makeSpeechTextCorrector(customWords, options.speechCustomWords);
     return correct(text).trim();
   });
 
@@ -895,8 +894,7 @@ const make = Effect.gen(function* () {
               catch: (cause) => speechError("model preparation", cause),
             });
             const vadPath = yield* silenceModelPath(loaded, options, false);
-            const dictionary = normalizeSpeechCustomWords(options.speechCustomWords);
-            const customWords = dictionary.map(({ term }) => term);
+            const customWords = normalizeSpeechCustomWords(options.speechCustomWords).terms;
             const recognitionWords = speechRecognitionWords(options.speechHints, customWords);
             // The vocabulary capability guarantees plain transcription, not translation.
             const vocabularyFor = (inference: LoadedModel) =>
@@ -952,7 +950,7 @@ const make = Effect.gen(function* () {
             );
             const correct = makeSpeechTextCorrector(
               vocabularyFor(inference).length > 0 ? [] : customWords,
-              dictionary,
+              options.speechCustomWords,
             );
             return yield* finalizeTranscript(
               correct(result.text),
@@ -1031,10 +1029,9 @@ const make = Effect.gen(function* () {
       if (!WisprFlow.isWisprFlowAvailable(wisprSessionPath)) {
         return yield* new SpeechModelNotFoundError({ modelId: WISPR_FLOW_MODEL.id });
       }
-      const dictionary = normalizeSpeechCustomWords(options.speechCustomWords);
       const correct = makeSpeechTextCorrector(
-        dictionary.map(({ term }) => term),
-        dictionary,
+        normalizeSpeechCustomWords(options.speechCustomWords).terms,
+        options.speechCustomWords,
       );
       const isInt16 = wire.audioEncoding === "pcm16";
       const onPartial =
@@ -1109,8 +1106,7 @@ const make = Effect.gen(function* () {
     const definition = selectedModel(settings);
     if (downloading?.modelId === definition.id) return yield* new SpeechBusyError({ operation });
     const language = effectiveSpeechLanguage(definition, options.speechLanguage);
-    const dictionary = normalizeSpeechCustomWords(options.speechCustomWords);
-    const customWords = dictionary.map(({ term }) => term);
+    const customWords = normalizeSpeechCustomWords(options.speechCustomWords).terms;
     const recognitionWords = speechRecognitionWords(options.speechHints, customWords);
     let correct: (text: string) => string = (text) => text;
     const [modelPath, installedVadPath] = yield* Effect.all(
@@ -1150,7 +1146,7 @@ const make = Effect.gen(function* () {
         ...(vocabulary ? { vocabulary } : {}),
       };
       await streamModel.begin(nativeOptions, options.speechSilenceFiltering, vadPath);
-      correct = makeSpeechTextCorrector(vocabulary ? [] : customWords, dictionary);
+      correct = makeSpeechTextCorrector(vocabulary ? [] : customWords, options.speechCustomWords);
       started = true;
     };
     // Audio already fed is kept only for the final pass or while a CPU restart is still possible.

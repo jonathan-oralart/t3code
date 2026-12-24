@@ -798,10 +798,7 @@ export const openWisprFlowStream = Effect.fn("WisprFlow.openStream")(function* (
     return yield* new WisprFlowError({ reason: "session-expired" });
   }
   const dictionary = normalizeSpeechCustomWords(options.speechCustomWords);
-  const recognitionWords = speechRecognitionWords(
-    options.speechHints,
-    dictionary.map(({ term }) => term),
-  );
+  const recognitionWords = speechRecognitionWords(options.speechHints, dictionary.terms);
   const initRequest = encodeWisprFlowInitRequest({
     userId: session.userId,
     languages: resolveWisprLanguages(options.speechLanguage),
@@ -988,10 +985,7 @@ export const transcribeWithWisprFlow = Effect.fn("WisprFlow.transcribe")(functio
   }
   const wav = encodePcmFloat32ToWav(pcm);
   const dictionary = normalizeSpeechCustomWords(options.speechCustomWords);
-  const recognitionWords = speechRecognitionWords(
-    options.speechHints,
-    dictionary.map(({ term }) => term),
-  );
+  const recognitionWords = speechRecognitionWords(options.speechHints, dictionary.terms);
   const requests = encodeWisprFlowRequests({
     userId: session.userId,
     wav,
